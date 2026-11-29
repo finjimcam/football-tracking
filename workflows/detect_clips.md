@@ -152,7 +152,7 @@ trim on top, then one lane per mark, pause and magnifier.
 - **Pause:** `f` (or Pause here) holds the current frame for 3 s; change the
   length in the bar that appears. Marks that start on a paused frame appear
   0.5 s into the hold, so you can stop, then show a line.
-- **Magnifier:** `z`, then click a spot (or drag out from it to set the size).
+- **Magnifier:** `z`, then click a spot (or drag out from it to set the size). Placed on a marked player (Lines or Highlight), it follows him.
   A circle shows what is under it 2x bigger (1.5-4x in the bar below) for 3 s,
   opening and closing over 0.5 s; the rest of the picture stays as it is. It can
   follow a marked player. Marks under it are magnified with the picture.
