@@ -3,6 +3,9 @@
 // covering [t - lead, t + lag]; label buttons then describe the selected
 // instance (team, player, outcome, zone...). Layouts are templates saved in
 // config/code_windows/, instances in config/<id>_instances.json (app/coding.py).
+// Issue #11: a search box (boolean queries, app/instance_query.py) filters the
+// list and the strip, a codes x labels matrix builds those queries by click,
+// and "Play filtered" plays the matching clips back to back.
 
 const KEYS_HELP = [
   ['Button key', 'tag an instance at the current time'],
@@ -13,6 +16,15 @@ const KEYS_HELP = [
 ];
 const SPEEDS = [0.5, 1, 1.5, 2];
 const LS_TEMPLATE = 'stopframe.code.template';
+const LS_QUERY = 'stopframe.code.q.';
+const QUERY_HELP = 'code:Shot AND Outcome:Success · (code:Pass OR code:Cross) NOT Zone:"Defensive third" · Team:"Man City" -Outcome:* · press';
+
+// a value written so the query parser reads it back as one term (app/instance_query.quote)
+function quoteTerm(v) {
+  const s = String(v);
+  if (s && !/[\s()":&|*!]/.test(s) && !/^(and|or|not)$/i.test(s) && !s.startsWith('-')) return s;
+  return '"' + s.replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"';
+}
 
 function lsGet(k) { try { return localStorage.getItem(k); } catch { return null; } }
 function lsSet(k, v) { try { localStorage.setItem(k, v); } catch { /* private mode */ } }
@@ -65,7 +77,9 @@ export async function viewCode(view, parts, params, ui) {
   const ML = data.match_labels || { teams: [], lineup: [] };
   const st = {
     inst: data.instances || [], sel: null, tpl: null, editing: false, lastDeleted: null,
+    q: lsGet(LS_QUERY + matchId) || '', applied: '', hits: null, matrix: null, reel: null,
   };
+  const isHit = (i) => !st.hits || st.hits.has(i.id);
 
   // ---------- video + transport ----------
   const video = h('video', {
@@ -92,6 +106,7 @@ export async function viewCode(view, parts, params, ui) {
   video.addEventListener('error', () => toast('The browser could not play this video file (needs H.264 MP4).', true));
   let lastStripDraw = 0;
   video.addEventListener('timeupdate', () => {
+    reelTick();
     timeLbl.textContent = `${fmt(video.currentTime)} / ${fmt(video.duration || match.duration_s)}`;
     if (document.activeElement !== seek) seek.value = String(video.currentTime);
     const now = performance.now();
@@ -111,6 +126,7 @@ export async function viewCode(view, parts, params, ui) {
     fillTplSel(st.tpl.name);
     st.editing = false;
     renderPad();
+    refreshSearch();  // matrix columns follow the template
   }
 
   // ---------- code window ----------
@@ -249,6 +265,7 @@ export async function viewCode(view, parts, params, ui) {
         fillTplSel(saved.name);
         st.editing = false;
         renderPad();
+        refreshSearch();
         toast(`Saved template "${saved.name}" to config/code_windows/`);
       } catch (e) { err.textContent = e.message; }
     }
@@ -296,13 +313,22 @@ export async function viewCode(view, parts, params, ui) {
   }
 
   function renderList() {
-    countLbl.textContent = `${st.inst.length} instance${st.inst.length === 1 ? '' : 's'}`;
-    if (!st.inst.length) {
+    const shown = st.inst.filter((i) => isHit(i) || i.id === st.sel);
+    const n = st.inst.length, plural = n === 1 ? '' : 's';
+    countLbl.textContent = st.hits ? `${st.hits.size} of ${n} instance${plural}` : `${n} instance${plural}`;
+    playFilteredBtn.disabled = !st.inst.some(isHit) || null;
+    csvLink.href = `/api${base}.csv` + (st.hits && st.applied ? '?q=' + encodeURIComponent(st.applied) : '');
+    csvLink.textContent = st.hits ? 'CSV (filtered)' : 'CSV';
+    if (!n) {
       list.replaceChildren(h('div', { class: 'empty' }, 'Nothing tagged yet. Play the video and press a code button (or its key).'));
       return;
     }
-    list.replaceChildren(...st.inst.map((i) => {
-      const row = h('div', { class: 'code-row' + (i.id === st.sel ? ' on' : ''), role: 'listitem' },
+    if (!shown.length) {
+      list.replaceChildren(h('div', { class: 'empty' }, 'No instance matches this search.'));
+      return;
+    }
+    list.replaceChildren(...shown.map((i) => {
+      const row = h('div', { class: 'code-row' + (i.id === st.sel ? ' on' : '') + (isHit(i) ? '' : ' miss'), role: 'listitem' },
         h('button', { type: 'button', class: 'code-row-main', 'aria-label': `${i.code} at ${i.clock || fmt(i.t)}: select and play from its start`, onclick: () => select(i.id, true) },
           h('span', { class: 'chip', style: `background:${i.color}` }),
           h('span', { class: 'code-row-code' }, i.code),
@@ -332,6 +358,7 @@ export async function viewCode(view, parts, params, ui) {
       upsert(inst);
       select(inst.id, false);
       flash(b);
+      refreshSearch();
     } catch (e) { toast(e.message, true); }
   }
   function flash(b) {
@@ -346,6 +373,7 @@ export async function viewCode(view, parts, params, ui) {
     try {
       upsert(await api(`${base}/${i.id}`, { method: 'PATCH', body: { set_label: { group, label } } }));
       renderList(); renderPad();
+      refreshSearch();
     } catch (e) { toast(e.message, true); }
   }
 
@@ -366,6 +394,7 @@ export async function viewCode(view, parts, params, ui) {
       st.lastDeleted = i;
       if (st.sel === i.id) st.sel = null;
       renderList(); renderPad(); drawStrip();
+      refreshSearch();
       toast(`Deleted ${i.code} · Ctrl+Z to undo`);
     } catch (e) { toast(e.message, true); }
   }
@@ -379,8 +408,168 @@ export async function viewCode(view, parts, params, ui) {
       inst = await api(`${base}/${inst.id}`, { method: 'PATCH', body: { start: i.start, end: i.end } });
       upsert(inst);
       select(inst.id, false);
+      refreshSearch();
       toast(`Restored ${i.code}`);
     } catch (e) { toast(e.message, true); }
+  }
+
+  // ---------- search + matrix (issue #11) ----------
+  const qIn = h('input', {
+    type: 'search', class: 'code-q mono', value: st.q, spellcheck: 'false', autocomplete: 'off',
+    placeholder: 'Search: code:Shot AND Outcome:Success', 'aria-label': 'Search instances (AND / OR / NOT)', title: QUERY_HELP,
+  });
+  const qMsg = h('div', { class: 'code-q-msg', role: 'status' });
+  const clearBtn = btn('✕', 'Clear the search', () => setQuery(''));
+  const playFilteredBtn = btn('▶ Play filtered', 'Play every matching clip back to back', () => startReel());
+  const reelBox = h('div', { class: 'code-reel', hidden: true });
+  const matrixBody = h('div', { class: 'code-matrix-wrap' });
+  const matrixPanel = h('details', { class: 'panel code-matrix-panel', open: true },
+    h('summary', { class: 'panel-head', style: 'cursor:pointer' }, h('h2', {}, 'Matrix'),
+      h('span', { class: 'muted', style: 'font-size:12px' }, 'click a count to filter · Shift+click adds it (OR)')),
+    matrixBody);
+
+  let qTimer = null, qSeq = 0;
+  qIn.addEventListener('input', () => { clearTimeout(qTimer); qTimer = setTimeout(() => setQuery(qIn.value, true), 250); });
+  qIn.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { clearTimeout(qTimer); setQuery(qIn.value, true); }
+    if (e.key === 'Escape') { qIn.blur(); }
+  });
+
+  function setQuery(q, typed) {
+    st.q = q;
+    if (!typed) qIn.value = q;
+    lsSet(LS_QUERY + matchId, q);
+    refreshSearch();
+  }
+  // add (Shift: OR onto the current query) or replace
+  function pick(term, e) {
+    const cur = st.q.trim();
+    setQuery(e && e.shiftKey && cur && term && cur !== term ? `(${cur}) OR (${term})` : term);
+  }
+
+  async function refreshSearch() {
+    const seq = ++qSeq;
+    const q = st.q.trim();
+    let r;
+    try {
+      r = await api(`${base}/search?q=${encodeURIComponent(q)}&template=${encodeURIComponent(st.tpl ? st.tpl.name : '')}`);
+    } catch (e) {
+      if (seq !== qSeq) return;
+      qIn.setAttribute('aria-invalid', 'true');
+      qMsg.textContent = e.message;
+      qMsg.className = 'code-q-msg bad';
+      return;
+    }
+    if (seq !== qSeq) return;
+    qIn.removeAttribute('aria-invalid');
+    st.hits = q ? new Set(r.ids) : null;
+    st.applied = q;
+    st.matrix = r.matrix;
+    qMsg.className = 'code-q-msg';
+    qMsg.textContent = r.unknown_fields.length
+      ? `No instance has a label group called ${r.unknown_fields.join(', ')}. Groups: ${r.matrix.groups.map((g) => g.name).join(', ') || 'none yet'}.`
+      : '';
+    clearBtn.hidden = !q;
+    renderList(); drawStrip(); renderMatrix();
+  }
+
+  function renderMatrix() {
+    const m = st.matrix;
+    if (!m || !m.rows.length) {
+      matrixBody.replaceChildren(h('div', { class: 'empty' }, 'Tag some instances and the matrix counts them here: codes down the side, labels across the top.'));
+      return;
+    }
+    const filtered = !!st.hits;
+    const count = (c, term, label) => {
+      const n = c ? c.n : 0, hits = c ? c.hits : 0;
+      if (!n) return h('td', { class: 'mx-cell zero' }, '·');
+      return h('td', { class: 'mx-cell' + (filtered && !hits ? ' miss' : '') },
+        h('button', {
+          type: 'button', class: 'mx-btn', title: term, 'aria-label': `${label}: ${n}. Filter to these`,
+          onclick: (e) => pick(term, e),
+        }, filtered && hits !== n ? h('span', {}, h('b', {}, String(hits)), h('span', { class: 'dim' }, `/${n}`)) : String(n)));
+    };
+    const groupTerm = (g) => `${quoteTerm(g.name)}:`;
+    const head1 = h('tr', {},
+      h('th', { class: 'mx-corner', rowspan: '2', scope: 'col' }, 'Code'),
+      h('th', { class: 'mx-total', rowspan: '2', scope: 'col' }, h('button', { type: 'button', class: 'mx-btn', onclick: () => setQuery('') }, 'All')),
+      ...m.groups.map((g) => h('th', { class: 'mx-group', colspan: String(g.labels.length + 1), scope: 'colgroup' },
+        h('button', { type: 'button', class: 'mx-btn', title: `${groupTerm(g)}*`, onclick: (e) => pick(`${groupTerm(g)}*`, e) }, g.name))));
+    const head2 = h('tr', {}, ...m.groups.flatMap((g) => [
+      ...g.labels.map((l) => h('th', { class: 'mx-label', scope: 'col' },
+        h('button', { type: 'button', class: 'mx-btn', title: `${groupTerm(g)}${quoteTerm(l.label)}`, onclick: (e) => pick(`${groupTerm(g)}${quoteTerm(l.label)}`, e) }, l.label))),
+      h('th', { class: 'mx-label none', scope: 'col', title: `No ${g.name} label` },
+        h('button', { type: 'button', class: 'mx-btn', onclick: (e) => pick(`-${groupTerm(g)}*`, e) }, '—')),
+    ]));
+    const rows = m.rows.map((r) => {
+      const codeTerm = `code:${quoteTerm(r.code)}`;
+      return h('tr', { class: filtered && !r.hits ? 'miss' : null },
+        h('th', { class: 'mx-code', scope: 'row' },
+          h('button', { type: 'button', class: 'mx-btn', title: codeTerm, onclick: (e) => pick(codeTerm, e) },
+            h('span', { class: 'chip', style: `background:${r.color || '#9AA1AB'}` }), r.code)),
+        count({ n: r.total, hits: r.hits }, codeTerm, r.code),
+        ...m.groups.flatMap((g) => {
+          const cells = (r.cells[g.name] || { labels: {}, unlabelled: { n: 0, hits: 0 } });
+          return [
+            ...g.labels.map((l) => count(cells.labels[l.label], `${codeTerm} AND ${groupTerm(g)}${quoteTerm(l.label)}`, `${r.code}, ${l.label}`)),
+            count(cells.unlabelled, `${codeTerm} AND -${groupTerm(g)}*`, `${r.code}, no ${g.name}`),
+          ];
+        }));
+    });
+    const totals = h('tr', { class: 'mx-foot' },
+      h('th', { scope: 'row' }, 'Total'),
+      count({ n: m.total, hits: filtered ? m.hits : m.total }, '', 'All instances'),
+      ...m.groups.flatMap((g) => [
+        ...g.labels.map((l) => count(l, `${groupTerm(g)}${quoteTerm(l.label)}`, l.label)),
+        count(g.unlabelled, `-${groupTerm(g)}*`, `no ${g.name}`),
+      ]));
+    matrixBody.replaceChildren(h('table', { class: 'code-matrix' }, h('thead', {}, head1, head2), h('tbody', {}, ...rows, totals)));
+  }
+
+  // ---------- back-to-back playback of the filtered clips ----------
+  function startReel() {
+    const ids = st.inst.filter(isHit).sort((a, b) => a.start - b.start).map((i) => i.id);
+    if (!ids.length) return;
+    st.reel = { ids, k: -1 };
+    reelGo(0);
+  }
+  function reelCur() { return st.reel && st.inst.find((i) => i.id === st.reel.ids[st.reel.k]); }
+  function reelGo(k) {
+    if (!st.reel) return;
+    while (k < st.reel.ids.length && !st.inst.some((i) => i.id === st.reel.ids[k])) k++;  // deleted meanwhile
+    if (k < 0 || k >= st.reel.ids.length) { stopReel(true); return; }
+    st.reel.k = k;
+    const i = reelCur();
+    video.currentTime = i.start;
+    select(i.id, false);
+    video.play().catch((e) => toast(e.message, true));
+    renderReel();
+  }
+  function stopReel(done) {
+    if (!st.reel) return;
+    st.reel = null;
+    if (done) { video.pause(); toast('Played every matching clip'); }
+    renderReel();
+  }
+  function reelTick() {
+    const i = reelCur();
+    if (!i || video.paused || video.seeking) return;
+    const t = video.currentTime;
+    if (t < i.start - 1 || t > i.end + 1) stopReel(false);      // seeked somewhere else: stop the reel
+    else if (t >= i.end - 0.04) reelGo(st.reel.k + 1);
+  }
+  function renderReel() {
+    const i = reelCur();
+    reelBox.hidden = !i;
+    if (!i) { reelBox.replaceChildren(); return; }
+    reelBox.replaceChildren(
+      h('span', { class: 'chip', style: `background:${i.color}` }),
+      h('b', {}, `Clip ${st.reel.k + 1} of ${st.reel.ids.length}`),
+      h('span', { class: 'muted' }, `${i.code}${i.clock ? ' · ' + i.clock : ''}`),
+      h('div', { class: 'spacer' }),
+      btn('⏮', 'Previous clip', () => reelGo(Math.max(0, st.reel.k - 1))),
+      btn('⏭', 'Next clip', () => reelGo(st.reel.k + 1)),
+      btn('Stop', 'Stop playing the filtered clips', () => { video.pause(); stopReel(false); }));
   }
 
   // ---------- overview strip ----------
@@ -401,7 +590,7 @@ export async function viewCode(view, parts, params, ui) {
     for (const i of st.inst) {
       const r = codes.indexOf(i.code);
       ctx.fillStyle = i.color;
-      ctx.globalAlpha = i.id === st.sel ? 1 : 0.75;
+      ctx.globalAlpha = i.id === st.sel ? 1 : isHit(i) ? 0.75 : 0.12;
       ctx.fillRect(x(i.start), 3 + r * ROW, Math.max(2, x(i.end) - x(i.start)), ROW - 2);
     }
     ctx.globalAlpha = 1;
@@ -469,8 +658,10 @@ export async function viewCode(view, parts, params, ui) {
         h('div', { class: 'panel-head' }, h('h1', {}, `${match.team_a_name} v ${match.team_b_name}`),
           h('span', { class: 'muted mono', style: 'font-size:12px' }, match.video_name)),
         h('div', { class: 'panel-body code-player' }, video, seek, transport, strip)),
+      matrixPanel,
       h('section', { class: 'panel code-list-panel' },
-        h('div', { class: 'panel-head' }, h('h2', {}, 'Instances'), countLbl, h('div', { class: 'spacer' }), csvLink),
+        h('div', { class: 'panel-head' }, h('h2', {}, 'Instances'), countLbl, h('div', { class: 'spacer' }), playFilteredBtn, csvLink),
+        h('div', { class: 'code-search' }, qIn, clearBtn), qMsg, reelBox,
         list)),
     h('div', { class: 'col-side code-side' },
       h('section', { class: 'panel' },
@@ -482,6 +673,8 @@ export async function viewCode(view, parts, params, ui) {
   renderList();
   const want = data.template || lsGet(LS_TEMPLATE);
   await loadTemplate(templates.some((t) => t.name === want) ? want : templates[0].name);
+  clearBtn.hidden = !st.q;
+  await refreshSearch();
   timeLbl.textContent = `${fmt(0)} / ${fmt(match.duration_s)}`;
   drawStrip();
 }
