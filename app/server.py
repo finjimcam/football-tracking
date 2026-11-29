@@ -109,6 +109,8 @@ class ClipMarks(BaseModel):
     frame: int | None = None
     tid: int | None = None
     slots: list | None = None
+    pauses: list | None = None
+    zooms: list | None = None
 
 
 class ClipsExportMany(BaseModel):
@@ -343,7 +345,8 @@ def create_app(root, runner=None, busy_check=None, warm=False):
 
     @app.post("/api/matches/{match_id}/clips/{clip_id}/marks")
     def clips_marks(match_id: str, clip_id: str, req: ClipMarks):
-        return _clips_call(match_id, Clips.edit, clip_id, req.action, req.frame, req.tid, req.slots)
+        return _clips_call(match_id, Clips.edit, clip_id, req.action, req.frame, req.tid, req.slots, req.pauses,
+                           req.zooms)
 
     @app.get("/api/matches/{match_id}/clips/{clip_id}/video.mp4")
     def clips_video(match_id: str, clip_id: str, prefetch: str = ""):

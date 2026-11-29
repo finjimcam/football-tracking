@@ -6,7 +6,9 @@ config/<id>_clips_export.json, which tools/export_clips.py reads:
 
     {"clips": {"<clip id>": {"keep": bool, "in": frame|null, "out": frame|null}}}
 
-Clips are kept unless dropped, like the phase export.
+Clips are kept unless dropped, like the phase export. Each clip's lines, highlights and
+effects (pauses, zooms, marks on part of the clip: issue #66) are in
+config/<id>_clips_marks.json (tools/clip_marks.py).
 """
 import json
 import sys
@@ -98,11 +100,15 @@ class Clips:
                 if items or k != "penalty":  # penalties only when there are some
                     subs.append({"kind": k, "title": KIND_TITLES.get(k, k), "clips": items})
             groups.append({"group": g, "title": GROUP_TITLES.get(g, g), "kinds": subs})
-        marks = CM.load_marks(self.marks_path)
+        eff = CM.load_effects(self.marks_path)
         for g in groups:
             for k in g["kinds"]:
                 for c in k["clips"]:
-                    c["n_marks"] = len(marks.get(c["id"], []))
+                    e = eff.get(c["id"]) or CM.EMPTY
+                    c["n_marks"] = len(e["slots"])
+                    c["n_effects"] = len(e["pauses"]) + len(e["zooms"]) + sum(
+                        1 for sl in e["slots"] if sl.get("from") is not None)
+                    c["pause_s"] = CM.pause_seconds(e["pauses"], c["export"]["in"], c["export"]["out"])
         try:
             meta = load_meta(self.match_id, self.root / ".tmp")
         except (OSError, ValueError, SystemExit):
@@ -186,13 +192,27 @@ class Clips:
             out.append({"line": ch["line"], "label": labels.get(i), "pts": pts})
         return out
 
+    def _effects(self, clip_id):
+        e = CM.load_effects(self.marks_path).get(clip_id) or {}
+        return {n: list(e.get(n) or []) for n in CM.EMPTY}
+
+    def _size(self):
+        """The video's size in track pixels (what marks and zoom boxes are measured in)."""
+        try:
+            meta = load_meta(self.match_id, self.tmp_dir)
+        except (OSError, ValueError, SystemExit):
+            meta = {}
+        return float(meta.get("width") or 1920), float(meta.get("height") or 1080)
+
     def clip(self, clip_id):
-        """The clip, every detected player on each of its frames, and its marks as chains."""
+        """The clip, every detected player on each of its frames, its marks as chains and its
+        effects (pauses, zooms)."""
         c = self._clip(clip_id)
         fps = self._fps()
         names, team_of = self._people()
         rows_by_frame = CM.clip_rows(self.match_id, self.tmp_dir, self.config_dir, c["start"], c["end"], fps)
-        slots = CM.load_marks(self.marks_path).get(clip_id, [])
+        eff = self._effects(clip_id)
+        slots = eff["slots"]
         chain_list = CM.chains(rows_by_frame, slots, c["start"], c["end"], fps, _homographies(self.root, self.match_id))
         rows = {f: [[int(r.track_id), round(r.x1), round(r.y1), round(r.x2), round(r.y2),
                      round(r.foot_x, 1), round(r.foot_y, 1)] for r in g.itertuples()]
@@ -200,38 +220,61 @@ class Clips:
         tids = {int(t) for g in rows_by_frame.values() for t in g["track_id"]}
         cfg = match_config(self.match_id, self.tmp_dir, self.config_dir)
         return {"clip": c, "rows": rows, "slots": slots, "chains": self._chains_json(chain_list, slots, names),
+                "pauses": eff["pauses"], "zooms": eff["zooms"],
                 "names": {str(t): names[t] for t in tids if t in names},
                 "teams": {str(t): team_of[t] for t in tids if t in team_of},
-                "colors": cfg.get("colors") or {}}
+                "colors": cfg.get("colors") or {},
+                "effects": {"ease_s": CM.EASE_S, "reveal_s": CM.REVEAL_S, "follow_half": CM.FOLLOW_HALF,
+                            "follow_lift": CM.FOLLOW_LIFT, "min_zoom_w": CM.MIN_ZOOM_W}}
 
-    def edit(self, clip_id, action, frame=None, tid=None, slots=None):
+    def edit(self, clip_id, action, frame=None, tid=None, slots=None, pauses=None, zooms=None):
         """Change a clip's marks and save them. Actions: line (tap a player: none -> back ->
         midfield -> none), highlight (tap: on / off), relink (put a lost line or highlight back on
-        this player), clear, set (replace with `slots`)."""
+        this player), clear (marks and effects), set (replace whichever of `slots`, `pauses` and
+        `zooms` are given: how the effects timeline saves ranges, pauses and zooms)."""
         c = self._clip(clip_id)
         fps = self._fps()
         names, _ = self._people()
-        rows_by_frame = CM.clip_rows(self.match_id, self.tmp_dir, self.config_dir, c["start"], c["end"], fps)
         H_at = _homographies(self.root, self.match_id)
+        rows = {}  # the players are only read when a tap or a changed mark needs them (a few seconds)
+
+        def rows_by_frame():
+            if "r" not in rows:
+                rows["r"] = CM.clip_rows(self.match_id, self.tmp_dir, self.config_dir, c["start"], c["end"], fps)
+            return rows["r"]
+
+        lo, hi = c["start"], c["end"]
+        W, H = self._size()
         with self.lock:
-            marks = CM.load_marks(self.marks_path)
-            cur = [dict(sl) for sl in marks.get(clip_id, [])]
+            effects = CM.load_effects(self.marks_path)
+            eff = {n: list((effects.get(clip_id) or {}).get(n) or []) for n in CM.EMPTY}
+            cur = [dict(sl) for sl in eff["slots"]]
+            before = [dict(sl) for sl in cur]
             msg = ""
             if action == "set":
                 try:
-                    cur = CM.clean_slots(slots)
-                except ValueError as e:
-                    raise ClipsError(str(e)) from None
+                    if slots is not None:
+                        cur = CM.clean_slots(slots, lo, hi)
+                        if zooms is None:  # zooms sent with the slots already number them the new way
+                            eff["zooms"] = _renumber_follow(eff["zooms"], eff["slots"], cur)
+                    if pauses is not None:
+                        eff["pauses"] = CM.clean_pauses(pauses, lo, hi)
+                    if zooms is not None:
+                        eff["zooms"] = zooms
+                    eff["zooms"] = CM.clean_zooms(eff["zooms"], lo, hi, len(cur), W, H)
+                except (ValueError, KeyError, TypeError) as e:
+                    raise ClipsError(str(e) or "Bad effect") from None
             elif action == "clear":
                 cur = []
+                eff["pauses"], eff["zooms"] = [], []
             elif action in ("line", "highlight", "relink"):
                 if frame is None or tid is None or not c["start"] <= int(frame) <= c["end"]:
                     raise ClipsError("frame (inside the clip) and track id are required")
                 frame, tid = int(frame), int(tid)
-                here = rows_by_frame.get(frame)
+                here = rows_by_frame().get(frame)
                 if here is None or tid not in set(here["track_id"].astype(int)):
                     raise ClipsError("That player isn't detected on this frame")
-                chain_list = CM.chains(rows_by_frame, cur, c["start"], c["end"], fps, H_at)
+                chain_list = CM.chains(rows_by_frame(), cur, c["start"], c["end"], fps, H_at)
                 owner = next((i for i, ch in enumerate(chain_list) if ch["pts"].get(frame)
                               and ch["pts"][frame][0] == tid and ch["pts"][frame][5] != "filled"), None)
                 if action == "highlight":
@@ -261,10 +304,18 @@ class Clips:
                             msg = "Re-linked"
             else:
                 raise ClipsError(f"Unknown action '{action}'")
-            marks[clip_id] = cur
-            CM.save_marks(self.marks_path, marks)
-        chain_list = CM.chains(rows_by_frame, cur, c["start"], c["end"], fps, H_at)
-        return {"slots": cur, "chains": self._chains_json(chain_list, cur, names), "msg": msg}
+            if action == "highlight" or action == "line":
+                eff["zooms"] = _renumber_follow(eff["zooms"], eff["slots"], cur)
+            eff["slots"] = cur
+            effects[clip_id] = eff
+            CM.save_effects(self.marks_path, effects)
+        out = {"slots": cur, "msg": msg, "pauses": eff["pauses"], "zooms": eff["zooms"], "chains": None}
+        who = lambda sls: [(sl["line"], sl["anchors"]) for sl in sls]  # noqa: E731
+        if action in ("set", "clear") and who(cur) == who(before):
+            return out  # only ranges / pauses / zooms changed: the chains are as they were (null)
+        chain_list = CM.chains(rows_by_frame(), cur, c["start"], c["end"], fps, H_at) if cur else []
+        out["chains"] = self._chains_json(chain_list, cur, names)
+        return out
 
     def preview(self, clip_id):
         """Path of the clip's preview MP4, made on first use (a few seconds)."""
@@ -289,6 +340,22 @@ class Clips:
                 except Exception:  # noqa: BLE001 - best effort
                     pass
         threading.Thread(target=run, daemon=True, name="clip-prefetch").start()
+
+
+def _renumber_follow(zooms, old_slots, new_slots):
+    """Zooms that follow a mark keep following the same mark (matched by its first anchor) after
+    marks are added or removed; a zoom whose mark went stops following."""
+    new_at = {}
+    for i, sl in enumerate(new_slots):
+        new_at.setdefault(tuple(sl["anchors"][0]), i)
+    out = []
+    for z in zooms:
+        z = dict(z)
+        f = z.get("follow")
+        if f is not None:
+            z["follow"] = new_at.get(tuple(old_slots[f]["anchors"][0])) if 0 <= f < len(old_slots) else None
+        out.append(z)
+    return out
 
 
 def _trim_previews(pdir, keep=None, cap_mb=PREVIEW_CAP_MB):

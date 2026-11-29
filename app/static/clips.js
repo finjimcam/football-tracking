@@ -2,12 +2,22 @@
 // passes into the final third, found by tools/detect_clips.py. Watch each one,
 // keep or drop it, trim it, and export a team's kept clips as a zip of MP4s
 // (tools/export_clips.py), in folders per heading.
+// Effects (issue #66): marks drawn on part of the clip only, pauses (hold a frame) and
+// zooms, all on an effects timeline under the video modelled on the Tracking tab's lanes.
+// The preview plays them as the export will (tools/clip_marks.py has the same zoom maths).
 
 const KEYS_HELP = [
   ['k', 'play / pause'], ['a / d', '−/+ 0.5 s'], ['A / D', '−/+ 2 s'], [', / .', '−/+ 1 frame'],
   ['[ / ]', 'start / end the clip here'], ['+', 'add 5 s to the end'], ['e', 'keep / drop this clip'], ['m', 'drop this clip + next'], ['n / p', 'next / previous clip'],
   ['w / l / h', 'watch / lines / highlight mode (tap players to draw)'],
+  ['f', 'pause here (hold this frame)'], ['z', 'zoom mode: drag a box on the video'],
+  ['{ / }', 'selected effect starts / ends here'], ['Delete', 'remove the selected effect'], ['Esc', 'deselect'],
 ];
+const LINE_NAME = { back: 'Back line', mid: 'Midfield', hl: 'Highlight' };
+const FX_COL = { pause: '#B78CFF', zoom: '#3FC1C9', hl: '#FFD84D', mid: '#FFFFFF' };
+const LABEL_W = 150, RULER_H = 26, ROW_H = 20;
+const SOFT_ZOOM = 2.5;  // beyond this the zoom shows the video's own pixels: looks soft
+const smoothstep = (t) => { t = Math.min(Math.max(t, 0), 1); return t * t * (3 - 2 * t); };
 const HOW = {
   'stoppage, dead ball': 'play stopped, then the ball was kicked from still',
   'stoppage, players': 'play stopped; told from where the players stood',
@@ -49,7 +59,8 @@ export async function viewClips(view, matchId, match, team, params, ui) {
   const W = sum.width || 1920, H = sum.height || 1080;
   const IMG_W = Math.min(W, 1280);
   const all = () => sum.groups.flatMap((g) => g.kinds.flatMap((k) => k.clips));
-  const st = { clip: null, cur: 0, playing: false, mode: 'watch', detail: null };
+  const st = { clip: null, cur: 0, playing: false, mode: 'watch', detail: null, sel: null, hold: null, prevF: 0,
+    centres: {}, zdrag: null };
   const open = new Set(JSON.parse(sessionStorageGet('clips-open') || '["set_pieces"]'));
 
   // ---------- layout ----------
@@ -67,8 +78,13 @@ export async function viewClips(view, matchId, match, team, params, ui) {
   const video = h('video', { class: 'lines-img', muted: true, playsinline: true, preload: 'auto', 'aria-label': 'Clip video' });
   video.muted = true;
   const overlay = svg('svg', { viewBox: `0 0 ${W} ${H}`, class: 'lines-svg', role: 'img', 'aria-label': 'Players, lines and highlights' });
-  const stage = h('div', { class: 'lines-stage', style: `aspect-ratio:${W}/${H}` }, img, video, overlay);
-  const strip = h('canvas', { class: 'lines-strip', height: 22, 'aria-label': 'Clip timeline: click to seek', role: 'img' });
+  // the zoom preview scales this layer (video + marks together), as the export crops and scales
+  const viewEl = h('div', { class: 'clip-view' }, img, video, overlay);
+  const holdChip = h('div', { class: 'trk-chip mono clip-chip', hidden: true });
+  const zoomChip = h('div', { class: 'trk-chip mono clip-chip-zoom', hidden: true });
+  const stage = h('div', { class: 'lines-stage', style: `aspect-ratio:${W}/${H}` }, viewEl, holdChip, zoomChip);
+  const fxc = h('canvas', { class: 'trk-lanes clip-fx', role: 'img',
+    'aria-label': 'Effects timeline: the clip (trim and added time) on top, a lane per mark, pause and zoom. Click to seek, drag a bar or its ends to change when it is on' });
   const btn = (label, aria, fn, cls) => h('button', { type: 'button', class: 'btn small ' + (cls || ''), 'aria-label': aria, title: aria, onclick: fn }, label);
   const playBtn = btn('▶', 'Play (k)', () => togglePlay());
   const transport = h('div', { class: 'lines-tools' },
@@ -94,17 +110,28 @@ export async function viewClips(view, matchId, match, team, params, ui) {
     line: 'Lines: tap a player to add him to the back line, again for the midfield line, again to take him off.',
     highlight: 'Highlight: tap a player to put a ring and his name on him for the whole clip; tap again to remove it.',
     relink: 'Re-link: a mark lost its player (red / amber)? Tap the player it should be on.',
+    zoom: 'Zoom: drag a box on the video. It zooms in from this frame for 3 s (drag the bar on the timeline to change that).',
   };
   const modeBtns = {};
   const marksTools = h('div', { class: 'lines-tools', role: 'group', 'aria-label': 'Draw on this clip' },
     h('span', { class: 'section-label' }, 'Draw'),
-    ...[['watch', 'Watch'], ['line', 'Lines'], ['highlight', 'Highlight'], ['relink', 'Re-link']].map(([k, label]) => {
+    ...[['watch', 'Watch'], ['line', 'Lines'], ['highlight', 'Highlight'], ['relink', 'Re-link'], ['zoom', 'Zoom']].map(([k, label]) => {
       modeBtns[k] = h('button', { type: 'button', class: 'btn small' + (k === 'watch' ? ' primary' : ''),
         'aria-pressed': String(k === 'watch'), onclick: () => setMode(k) }, label);
       return modeBtns[k];
     }),
-    btn('Clear marks', 'Remove every line and highlight from this clip', () => mark('clear')),
-    h('div', { class: 'spacer' }), h('span', { class: 'muted', style: 'font-size:12px' }, 'Marks are drawn into the export'));
+    btn('Pause here', 'Hold this frame in the export (f)', () => addPause()),
+    btn('Clear all', 'Remove every line, highlight, pause and zoom from this clip',
+      () => { if (confirm('Remove every line, highlight, pause and zoom from this clip?')) mark('clear'); }),
+    h('div', { class: 'spacer' }), h('span', { class: 'muted', style: 'font-size:12px' }, 'Marks and effects are drawn into the export'));
+  const selBar = h('div', { class: 'lines-tools clip-sel', role: 'group', 'aria-label': 'Selected effect', hidden: true });
+  const fxLegend = h('div', { class: 'legend' },
+    h('span', {}, h('i', { style: `background:${FX_COL.hl}` }), 'Highlight'),
+    h('span', {}, h('i', { style: 'background:#6CABDD' }), 'Back line (team colour)'),
+    h('span', {}, h('i', { style: `background:${FX_COL.mid}` }), 'Midfield'),
+    h('span', {}, h('i', { style: `background:${FX_COL.pause};transform:rotate(45deg);width:8px` }), 'Pause'),
+    h('span', {}, h('i', { style: `background:${FX_COL.zoom}` }), 'Zoom'),
+    h('span', {}, h('i', { style: 'background:repeating-linear-gradient(45deg,#4DA3FF 0 3px,#2A2F36 3px 6px)' }), 'Added time'));
 
   const exportSummary = h('span', { class: 'muted mono', style: 'font-size:11px' });
   const exportBtn = h('button', { type: 'button', class: 'btn small primary', onclick: async () => {
@@ -138,10 +165,10 @@ export async function viewClips(view, matchId, match, team, params, ui) {
       h('section', { class: 'panel' },
         h('div', { class: 'panel-head' }, title, sub),
         h('div', { class: 'panel-body', style: 'display:flex;flex-direction:column;gap:8px' },
-          stage, strip, transport, marksTools, clipTools, msg)))));
+          stage, fxc, fxLegend, transport, marksTools, selBar, clipTools, msg)))));
 
   // ---------- list ----------
-  const fmtS = (f0, f1) => `${((f1 - f0 + 1) / FPS).toFixed(0)}s`;
+  const fmtS = (f0, f1, extra) => `${((f1 - f0 + 1) / FPS + (extra || 0)).toFixed(0)}s`;
   const ALSO = { shot: 'shot', box_entry: 'box entry', pass: 'final-third pass', corner: 'corner', free_kick: 'free kick',
     throw_in: 'throw-in', goal_kick: 'goal kick', penalty: 'penalty' };
   function clipLabel(c) {
@@ -172,7 +199,7 @@ export async function viewClips(view, matchId, match, team, params, ui) {
     const clips = all();
     const kept = clips.filter((c) => c.export.keep);
     total.textContent = `${clips.length} found`;
-    const secs = kept.reduce((a, c) => a + (c.export.out - c.export.in + 1) / FPS, 0);
+    const secs = kept.reduce((a, c) => a + (c.export.out - c.export.in + 1) / FPS + (c.pause_s || 0), 0);
     exportSummary.textContent = `${kept.length}/${clips.length} kept · ${Math.floor(secs / 60)}:${String(Math.round(secs % 60)).padStart(2, '0')}`;
     list.replaceChildren(...sum.groups.map((g) => {
       const n = g.kinds.reduce((a, k) => a + k.clips.length, 0);
@@ -193,8 +220,9 @@ export async function viewClips(view, matchId, match, team, params, ui) {
             h('button', { type: 'button', class: 'job-row', 'aria-current': st.clip && st.clip.id === c.id ? 'true' : null,
               onclick: () => gotoClip(c.id) },
             h('span', { style: 'font-weight:600' }, h('span', { class: 'mono' }, c.clock || `f${c.frame}`),
-              h('span', { class: 'dim', style: 'font-weight:400;margin-left:6px' }, fmtS(c.export.in, c.export.out))),
-            h('span', { class: 'sub' }, [clipLabel(c), c.team ? null : 'team unknown', c.n_marks ? `${c.n_marks} mark${c.n_marks === 1 ? '' : 's'}` : null, c.export.trimmed ? 'trimmed' : null].filter(Boolean).join(' · ') || ' '))))
+              h('span', { class: 'dim', style: 'font-weight:400;margin-left:6px' }, fmtS(c.export.in, c.export.out, c.pause_s))),
+            h('span', { class: 'sub' }, [clipLabel(c), c.team ? null : 'team unknown', c.n_marks ? `${c.n_marks} mark${c.n_marks === 1 ? '' : 's'}` : null,
+              c.n_effects ? `${c.n_effects} effect${c.n_effects === 1 ? '' : 's'}` : null, c.export.trimmed ? 'trimmed' : null].filter(Boolean).join(' · ') || ' '))))
             : h('div', { class: 'muted clips-none' }, 'None found'))));
       return det;
     }));
@@ -230,6 +258,8 @@ export async function viewClips(view, matchId, match, team, params, ui) {
     stopPlay();
     st.clip = c;
     st.detail = null;
+    st.sel = null;
+    st.centres = {};
     const seq = ++loadSeq;
     const g = sum.groups.find((x) => x.group === c.group);
     if (g && !open.has(g.group)) { open.add(g.group); }
@@ -248,11 +278,10 @@ export async function viewClips(view, matchId, match, team, params, ui) {
     const nxt = clips.slice(i + 1, i + 3).map((q) => encodeURIComponent(q.id)).join(',');
     video.src = `/api/matches/${enc}/clips/${encodeURIComponent(id)}/video.mp4?end=${c.end}&prefetch=${nxt}`;  // end: a new URL once time is added
     sub.textContent = 'preparing video…';
-    drawStrip();
+    draw();
     api(`/matches/${enc}/clips/${encodeURIComponent(id)}`).then((d) => {
       if (seq !== loadSeq) return;
-      st.detail = d;
-      drawOverlay();
+      setDetail(d);
     }).catch((e) => toast(e.message, true));
   }
   function reloadVideo() {
@@ -267,9 +296,16 @@ export async function viewClips(view, matchId, match, team, params, ui) {
     sub.textContent = 'preparing video…';
     api(`/matches/${enc}/clips/${encodeURIComponent(c.id)}`).then((d) => {
       if (seq !== loadSeq) return;
-      st.detail = d;
-      drawOverlay();
+      setDetail(d);
     }).catch((e) => toast(e.message, true));
+  }
+  function setDetail(d) {
+    st.detail = d;
+    d.pauses = d.pauses || [];
+    d.zooms = d.zooms || [];
+    d.effects = d.effects || { ease_s: 0.5, reveal_s: 0.5, follow_half: 7, follow_lift: 80, min_zoom_w: 120 };
+    computeCentres();
+    draw();
   }
   function describe(c) {
     const how = c.how ? ` · ${HOW[c.how] || c.how}` : '';
@@ -302,9 +338,35 @@ export async function viewClips(view, matchId, match, team, params, ui) {
   function seekVideo(f) { video.currentTime = Math.max(0, (f - st.clip.start) / FPS + 0.001); }
   function onFrame() {
     if (!st.clip) return;
+    if (st.hold) { draw(); return; }  // holding a paused frame: the video waits
     if (!video.hidden) st.cur = Math.max(st.clip.start, Math.min(st.clip.end, frameOfVideo()));
+    if (st.playing && st.detail) {
+      const ex = curEx();
+      const p = st.detail.pauses.find((q) => q.at > st.prevF && q.at <= st.cur && q.at >= ex.in && q.at <= ex.out);
+      if (p) { startHold(p); return; }
+      st.prevF = st.cur;
+    }
     if (st.playing && st.cur >= curEx().out) { stopPlay(); seek(curEx().out); }
     draw();
+  }
+  function startHold(p) {
+    video.pause();
+    st.cur = p.at;
+    seekVideo(p.at);
+    st.hold = { at: p.at, t0: performance.now(), ms: p.s * 1000 };
+    const tick = () => {
+      if (!st.hold || st.hold.at !== p.at) return;
+      if (performance.now() - st.hold.t0 >= st.hold.ms) {
+        st.hold = null;
+        st.prevF = p.at;
+        if (st.playing) video.play().catch(() => stopPlay());
+        draw();
+        return;
+      }
+      draw();
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
   }
   if ('requestVideoFrameCallback' in HTMLVideoElement.prototype) {
     const cb = () => { onFrame(); video.requestVideoFrameCallback(cb); };
@@ -321,32 +383,402 @@ export async function viewClips(view, matchId, match, team, params, ui) {
     const ex = c.export;
     keepBox.checked = ex.keep;
     exportInfo.textContent = ex.keep ? `${((ex.out - ex.in + 1) / FPS).toFixed(1)} s${ex.added_f ? ` · +${Math.round(ex.added_f / FPS)} s added` : ''}${ex.trimmed ? ' · trimmed' : ''}` : 'dropped';
-    drawStrip();
+    drawLanes();
+    drawSel();
+    applyView();
     drawOverlay();
+    drawChips();
   }
-  function drawStrip() {
+
+  // ---------- effects: data ----------
+  const E = () => (st.detail && st.detail.effects) || { ease_s: 0.5, reveal_s: 0.5, follow_half: 7, follow_lift: 80, min_zoom_w: 120 };
+  function laneRows() {
+    const d = st.detail;
+    if (!d) return [];
+    return [...d.slots.map((_, i) => ({ type: 'slot', i })), ...d.pauses.map((_, i) => ({ type: 'pause', i })),
+      ...d.zooms.map((_, i) => ({ type: 'zoom', i }))];
+  }
+  const effOf = (r) => (r.type === 'slot' ? st.detail.slots : r.type === 'pause' ? st.detail.pauses : st.detail.zooms)[r.i];
+  const sameSel = (r) => st.sel && r && st.sel.type === r.type && st.sel.i === r.i;
+  function slotName(i) {
+    const d = st.detail, sl = d.slots[i];
+    const tid = sl.anchors[0][1];
+    return d.names[String(tid)] || (d.chains[i] && d.chains[i].label) || `track ${tid}`;
+  }
+  function laneLabel(r) {
+    const e = effOf(r);
+    if (r.type === 'slot') return `${LINE_NAME[e.line]} · ${slotName(r.i)}`;
+    if (r.type === 'pause') return `Pause · ${e.s} s`;
+    return `Zoom ${(W / e.box[2]).toFixed(1)}×${e.follow != null ? ' · follow' : ''}`;
+  }
+  function laneColor(r) {
+    const e = effOf(r);
+    if (r.type === 'slot') return e.line === 'back' ? colorOf(e.anchors[0][1]) : FX_COL[e.line];
+    return FX_COL[r.type];
+  }
+  function spanOf(r) {
+    const e = effOf(r), c = st.clip;
+    if (r.type === 'pause') return [e.at, e.at];
+    if (r.type === 'zoom') return [e.from, e.to];
+    return [e.from != null ? e.from : c.start, e.to != null ? e.to : c.end];
+  }
+  function slotOn(sl, f) {
+    if ((sl.from != null && f < sl.from) || (sl.to != null && f > sl.to)) return false;
+    // a mark that starts on a paused frame appears a moment into the hold, as in the export
+    if (st.hold && st.hold.at === f && sl.from === f) return performance.now() - st.hold.t0 >= E().reveal_s * 1000;
+    return true;
+  }
+  // zoom maths: the same as tools/clip_marks.py (fit_box, follow_centres, zoom_box)
+  function fitBox(cx, cy, w) {
+    w = Math.min(Math.max(w, E().min_zoom_w), W);
+    const hh = (w * H) / W;
+    return [Math.min(Math.max(cx, w / 2), W - w / 2), Math.min(Math.max(cy, hh / 2), H - hh / 2), w];
+  }
+  function followCentres(ch, a, b, def) {
+    const out = {}, half = E().follow_half, lift = E().follow_lift;
+    let last = null;
+    for (let f = a; f <= b; f++) {
+      let sx = 0, sy = 0, n = 0;
+      for (let g = f - half; g <= f + half; g++) {
+        const p = ch && ch.pts[g];
+        if (p) { sx += p[1]; sy += p[2]; n++; }
+      }
+      if (n) last = [sx / n, sy / n - lift];
+      out[f] = last;
+    }
+    const first = Object.values(out).find(Boolean) || def;
+    for (const f of Object.keys(out)) if (!out[f]) out[f] = first;
+    return out;
+  }
+  function computeCentres() {
+    st.centres = {};
+    const d = st.detail;
+    if (!d) return;
+    d.zooms.forEach((z, i) => {
+      if (z.follow != null && d.chains[z.follow]) st.centres[i] = followCentres(d.chains[z.follow], z.from, z.to, z.box.slice(0, 2));
+    });
+  }
+  function zoomBox(z, f, centre) {
+    if (f < z.from || f > z.to) return [0, 0, W, H];
+    const ease = Math.max(1, Math.min(E().ease_s * FPS, (z.to - z.from) / 2));
+    const t = smoothstep(Math.min((f - z.from) / ease, (z.to - f) / ease));
+    let [cx, cy, w] = z.box;
+    if (centre) [cx, cy] = centre;
+    [cx, cy, w] = fitBox(cx, cy, w);
+    const vw = W + (w - W) * t, vh = (vw * H) / W;
+    const x = W / 2 + (cx - W / 2) * t - vw / 2, y = H / 2 + (cy - H / 2) * t - vh / 2;
+    return [Math.min(Math.max(x, 0), W - vw), Math.min(Math.max(y, 0), H - vh), vw, vh];
+  }
+  function viewAt(f) {
+    const d = st.detail;
+    if (!d) return [0, 0, W, H];
+    for (let i = 0; i < d.zooms.length; i++) {
+      const z = d.zooms[i];
+      if (z.from <= f && f <= z.to) return zoomBox(z, f, st.centres[i] && st.centres[i][f]);
+    }
+    return [0, 0, W, H];
+  }
+  function applyView() {
+    // in Zoom mode the whole frame shows, so boxes are drawn on it
+    const box = st.mode === 'zoom' ? [0, 0, W, H] : viewAt(st.cur);
+    const k = W / box[2];
+    viewEl.style.transform = k > 1.001 ? `scale(${k}) translate(${(-box[0] / W) * 100}%, ${(-box[1] / H) * 100}%)` : '';
+    zoomChip.hidden = !(k > 1.001);
+    zoomChip.textContent = `zoom ${k.toFixed(1)}×`;
+  }
+  function drawChips() {
+    const d = st.detail;
+    if (st.hold) {
+      holdChip.hidden = false;
+      holdChip.textContent = `paused · ${Math.max(0, (st.hold.ms - (performance.now() - st.hold.t0)) / 1000).toFixed(1)} s`;
+      return;
+    }
+    const p = d && d.pauses.find((q) => q.at === st.cur);
+    holdChip.hidden = !p;
+    if (p) holdChip.textContent = `pause here · ${p.s} s`;
+  }
+
+  // ---------- effects: saving ----------
+  async function saveEffects(body, sel) {
+    if (!st.clip || !st.detail) return;
+    const id = st.clip.id;
+    try {
+      const r = await api(`/matches/${enc}/clips/${encodeURIComponent(id)}/marks`, { method: 'POST', body: { action: 'set', ...body } });
+      if (!st.clip || st.clip.id !== id || !st.detail) return;
+      takeMarks(r);
+      if (sel !== undefined) st.sel = sel;
+      if (st.sel && !laneRows().some(sameSel)) st.sel = null;
+      draw();
+    } catch (e) {
+      toast(e.message, true);
+      api(`/matches/${enc}/clips/${encodeURIComponent(id)}`).then((d) => { if (st.clip && st.clip.id === id) setDetail(d); });
+    }
+  }
+  function takeMarks(r) {
+    const d = st.detail;
+    d.slots = r.slots;
+    if (r.chains) d.chains = r.chains;  // null: only ranges / pauses / zooms changed
+    if (r.pauses) d.pauses = r.pauses;
+    if (r.zooms) d.zooms = r.zooms;
+    computeCentres();
+    const c = all().find((q) => q.id === st.clip.id);
+    for (const x of [st.clip, c]) {
+      if (!x) continue;
+      x.n_marks = d.slots.length;
+      x.n_effects = d.pauses.length + d.zooms.length + d.slots.filter((sl) => sl.from != null).length;
+      x.pause_s = d.pauses.filter((p) => p.at >= x.export.in && p.at <= x.export.out).reduce((a, p) => a + p.s, 0);
+    }
+    drawList();
+  }
+  function addPause() {
+    if (!st.clip || !st.detail) return;
+    const d = st.detail;
+    const at = st.cur;
+    const i = d.pauses.findIndex((p) => p.at === at);
+    if (i >= 0) { st.sel = { type: 'pause', i }; draw(); return; }
+    const pauses = [...d.pauses, { at, s: 3 }].sort((a, b) => a.at - b.at);
+    msg.textContent = 'Pause added: 3 s on this frame. Marks you set to start here appear half a second into it.';
+    saveEffects({ pauses }, { type: 'pause', i: pauses.findIndex((p) => p.at === at) });
+  }
+  function setSelEdge(edge) {
+    const r = st.sel;
+    if (!r || !st.detail) return;
+    const d = st.detail, f = st.cur, c = st.clip;
+    if (r.type === 'pause') {
+      const pauses = d.pauses.map((p, i) => (i === r.i ? { ...p, at: f } : p));
+      saveEffects({ pauses }, null);
+      return;
+    }
+    const [a, b] = spanOf(r);
+    let na = a, nb = b;
+    if (edge === 'from') { na = f; if (nb <= na) nb = Math.min(c.end, na + Math.round(3 * FPS)); }
+    else { nb = f; if (nb <= na) na = Math.max(c.start, nb - Math.round(3 * FPS)); }
+    if (r.type === 'slot') saveEffects({ slots: d.slots.map((sl, i) => (i === r.i ? { ...sl, from: na, to: nb } : sl)) });
+    else saveEffects({ zooms: d.zooms.map((z, i) => (i === r.i ? { ...z, from: na, to: nb } : z)) });
+  }
+  function deleteSel() {
+    const r = st.sel;
+    if (!r || !st.detail) return;
+    const d = st.detail;
+    if (r.type === 'slot') {
+      // zooms that followed this mark stop following; later marks move up one
+      const zooms = d.zooms.map((z) => ({ ...z, follow: z.follow == null || z.follow === r.i ? null : z.follow > r.i ? z.follow - 1 : z.follow }));
+      saveEffects({ slots: d.slots.filter((_, i) => i !== r.i), zooms }, null);
+    } else if (r.type === 'pause') saveEffects({ pauses: d.pauses.filter((_, i) => i !== r.i) }, null);
+    else saveEffects({ zooms: d.zooms.filter((_, i) => i !== r.i) }, null);
+  }
+
+  // ---------- effects: the selected one ----------
+  function drawSel() {
+    const r = st.sel, d = st.detail;
+    if (!r || !d || !laneRows().some(sameSel)) { selBar.hidden = true; selBar.replaceChildren(); return; }
+    const e = effOf(r);
+    const kids = [h('span', { class: 'section-label', style: `color:${laneColor(r)}` }, laneLabel(r))];
+    if (r.type === 'pause') {
+      const inp = h('input', { type: 'number', min: 0.2, max: 30, step: 0.5, value: e.s, class: 'mini-select', style: 'width:70px',
+        'aria-label': 'Pause length in seconds',
+        onchange: () => saveEffects({ pauses: d.pauses.map((p, i) => (i === r.i ? { ...p, s: +inp.value } : p)) }) });
+      kids.push(h('span', { class: 'muted mono', style: 'font-size:12px' }, `frame ${e.at}`), inp, h('span', { class: 'muted' }, 's'),
+        btn('Move here', 'Move the pause to this frame', () => setSelEdge('from')));
+    } else {
+      const [a, b] = spanOf(r);
+      kids.push(h('span', { class: 'muted mono', style: 'font-size:12px' }, `${((a - st.clip.start) / FPS).toFixed(1)}–${((b - st.clip.start) / FPS).toFixed(1)} s`),
+        btn('Starts here {', 'This effect starts at this frame ({)', () => setSelEdge('from')),
+        btn('Ends here }', 'This effect ends at this frame (})', () => setSelEdge('to')));
+      if (r.type === 'slot' && e.from != null) {
+        kids.push(btn('Whole clip', 'Draw this mark for the whole clip again',
+          () => saveEffects({ slots: d.slots.map((sl, i) => (i === r.i ? { line: sl.line, anchors: sl.anchors } : sl)) })));
+      }
+      if (r.type === 'zoom') {
+        const fol = h('select', { class: 'mini-select', 'aria-label': 'Zoom follows',
+          onchange: () => saveEffects({ zooms: d.zooms.map((z, i) => (i === r.i ? { ...z, follow: fol.value === '' ? null : +fol.value } : z)) }) },
+        h('option', { value: '' }, 'Fixed box'),
+        ...d.slots.map((sl, i) => h('option', { value: i, selected: e.follow === i || null }, `Follow ${LINE_NAME[sl.line].toLowerCase()} · ${slotName(i)}`)));
+        const k = W / e.box[2];
+        kids.push(fol, btn('Re-draw box', 'Drag a new box on the video for this zoom (z)', () => setMode('zoom')));
+        if (k > SOFT_ZOOM) kids.push(h('span', { class: 'note', style: 'color:#E8A33A' }, `${k.toFixed(1)}×: past about ${SOFT_ZOOM}× it looks soft`));
+      }
+    }
+    kids.push(h('div', { class: 'spacer' }), btn('Delete', 'Remove this effect (Delete)', () => deleteSel(), 'danger'));
+    selBar.hidden = false;
+    selBar.replaceChildren(...kids);
+  }
+
+  // ---------- effects timeline ----------
+  function laneGeom() {
+    const c = st.clip, w = fxc.clientWidth || 700;
+    const x0 = LABEL_W, x1 = w - 6, span = Math.max(c.end - c.start, 1);
+    return { w, x0, x1, X: (f) => x0 + ((f - c.start) / span) * (x1 - x0),
+      F: (x) => Math.round(c.start + ((Math.min(Math.max(x, x0), x1) - x0) / (x1 - x0)) * span) };
+  }
+  function drawLanes() {
     const c = st.clip;
-    const w = strip.clientWidth || 600;
-    strip.width = w * devicePixelRatio;
-    strip.height = 22 * devicePixelRatio;
-    const g = strip.getContext('2d');
-    g.scale(devicePixelRatio, devicePixelRatio);
-    const x = (f) => ((f - c.start) / Math.max(c.end - c.start, 1)) * w;
+    if (!c) return;
+    const rows = laneRows();
+    const height = RULER_H + Math.max(1, rows.length) * ROW_H + 4;
+    const dpr = window.devicePixelRatio || 1;
+    const { w, x0, x1, X } = laneGeom();
+    fxc.style.height = height + 'px';
+    fxc.width = Math.round(w * dpr);
+    fxc.height = Math.round(height * dpr);
+    const g = fxc.getContext('2d');
+    g.scale(dpr, dpr);
+    g.fillStyle = '#0B0D10';
+    g.fillRect(0, 0, w, height);
+    // ruler: the clip, the exported part, time added with "+5 s", the moment itself, seconds
+    g.fillStyle = '#C9CED6';
+    g.font = '600 10px Inter Tight, sans-serif';
+    g.fillText('CLIP', 8, 16);
     g.fillStyle = '#2A2F36';
-    g.fillRect(0, 4, w, 14);
+    g.fillRect(x0, 6, x1 - x0, 12);
     g.fillStyle = c.export.keep ? '#4DA3FF' : '#5A6068';
-    g.fillRect(x(c.export.in), 4, Math.max(2, x(c.export.out) - x(c.export.in)), 14);
+    g.fillRect(X(c.export.in), 6, Math.max(2, X(c.export.out) - X(c.export.in)), 12);
+    if (c.added_f) {
+      const a = X(c.end - c.added_f), b = X(c.end);
+      g.save();
+      g.beginPath();
+      g.rect(a, 6, b - a, 12);
+      g.clip();
+      g.strokeStyle = '#0B0D10';
+      g.lineWidth = 2;
+      for (let x = a - 12; x < b; x += 6) { g.beginPath(); g.moveTo(x, 18); g.lineTo(x + 12, 6); g.stroke(); }
+      g.restore();
+    }
     g.fillStyle = '#FFD84D';
-    g.fillRect(x(c.frame) - 1, 0, 2, 22);  // the moment itself (restart / shot / pass)
+    g.fillRect(X(c.frame) - 1, 2, 2, 20);
+    g.fillStyle = '#858D98';
+    g.font = '500 9px JetBrains Mono, monospace';
+    const n = Math.floor((c.end - c.start) / FPS);
+    const every = n > 40 ? 10 : 5;
+    for (let s = 0; s <= n; s++) {
+      const x = X(c.start + s * FPS);
+      g.fillRect(x, 20, 1, s % every === 0 ? 5 : 3);
+      if (s % every === 0 && s) g.fillText(`${s}s`, Math.min(x + 2, w - 24), RULER_H - 1);
+    }
+    if (!rows.length) {
+      g.fillStyle = '#5A6068';
+      g.font = '400 11px Inter Tight, sans-serif';
+      g.fillText('No marks or effects yet: Lines / Highlight to draw, Pause here (f), Zoom (z)', x0, RULER_H + 14);
+    }
+    rows.forEach((r, k) => {
+      const y = RULER_H + k * ROW_H;
+      const sel = sameSel(r);
+      if (sel) { g.fillStyle = '#20242A'; g.fillRect(0, y, w, ROW_H); }
+      g.fillStyle = sel ? '#FFFFFF' : '#C9CED6';
+      g.font = (sel ? '600 ' : '400 ') + '11px Inter Tight, sans-serif';
+      g.fillText(laneLabel(r).slice(0, 24), 8, y + 14);
+      g.fillStyle = '#1A1D22';
+      g.fillRect(x0, y + 3, x1 - x0, ROW_H - 6);
+      const col = laneColor(r);
+      const [a, b] = spanOf(r);
+      if (r.type === 'pause') {
+        g.save();
+        g.translate(X(a), y + ROW_H / 2);
+        g.rotate(Math.PI / 4);
+        g.fillStyle = col;
+        g.fillRect(-5, -5, 10, 10);
+        g.restore();
+        return;
+      }
+      g.fillStyle = col;
+      g.globalAlpha = r.type === 'slot' && effOf(r).from == null ? 0.55 : 0.9;  // whole clip: fainter
+      g.fillRect(X(a), y + 4, Math.max(3, X(b) - X(a)), ROW_H - 8);
+      g.globalAlpha = 1;
+      if (sel) {  // drag handles
+        g.fillStyle = '#FFFFFF';
+        g.fillRect(X(a) - 1, y + 2, 3, ROW_H - 4);
+        g.fillRect(X(b) - 2, y + 2, 3, ROW_H - 4);
+      }
+      if (r.type === 'zoom') {  // the ease in / out
+        const e = Math.min(E().ease_s * FPS, (b - a) / 2);
+        g.fillStyle = 'rgba(11,13,16,0.45)';
+        g.fillRect(X(a), y + 4, X(a + e) - X(a), ROW_H - 8);
+        g.fillRect(X(b - e), y + 4, X(b) - X(b - e), ROW_H - 8);
+      }
+    });
     g.fillStyle = '#FFFFFF';
-    g.fillRect(x(st.cur) - 1, 0, 3, 22);
+    g.fillRect(X(st.cur) - 1, 0, 2, height);
   }
-  strip.addEventListener('pointerdown', (ev) => {
+  function laneHit(ev) {
+    const rc = fxc.getBoundingClientRect();
+    const x = ev.clientX - rc.left, y = ev.clientY - rc.top;
+    const rows = laneRows();
+    const k = Math.floor((y - RULER_H) / ROW_H);
+    return { x, y, r: y >= RULER_H && k >= 0 && k < rows.length ? rows[k] : null };
+  }
+  function grabOf(r, x) {
+    const { X } = laneGeom();
+    const [a, b] = spanOf(r);
+    if (r.type === 'pause') return Math.abs(x - X(a)) < 9 ? 'at' : null;
+    if (Math.abs(x - X(a)) < 7) return 'from';
+    if (Math.abs(x - X(b)) < 7) return 'to';
+    return x > X(a) && x < X(b) ? 'move' : null;
+  }
+  let ldrag = null;
+  fxc.addEventListener('pointerdown', (ev) => {
     if (!st.clip) return;
-    const r = strip.getBoundingClientRect();
+    const { x, r } = laneHit(ev);
+    const { F } = laneGeom();
     stopPlay();
-    seek(st.clip.start + ((ev.clientX - r.left) / r.width) * (st.clip.end - st.clip.start));
+    if (r) {
+      st.sel = r;
+      if (x < LABEL_W) { draw(); return; }
+      const kind = grabOf(r, x);
+      if (kind) {
+        const [a, b] = spanOf(r);
+        ldrag = { kind, r, f0: F(x), a, b, moved: false };
+        fxc.setPointerCapture(ev.pointerId);
+        draw();
+        return;
+      }
+    }
+    if (x >= LABEL_W) {
+      seek(F(x));
+      ldrag = { kind: 'seek' };
+      fxc.setPointerCapture(ev.pointerId);
+    }
   });
+  fxc.addEventListener('pointermove', (ev) => {
+    const { x, r } = laneHit(ev);
+    if (!ldrag) {
+      const k = r && x >= LABEL_W ? grabOf(r, x) : null;
+      fxc.style.cursor = k === 'from' || k === 'to' || k === 'at' ? 'ew-resize' : k === 'move' ? 'grab' : 'pointer';
+      return;
+    }
+    const { F } = laneGeom();
+    const f = F(x), c = st.clip;
+    if (ldrag.kind === 'seek') { seek(f); return; }
+    const e = effOf(ldrag.r);
+    const { a, b } = ldrag;
+    if (ldrag.kind === 'at') e.at = f;
+    else {
+      let na = a, nb = b;
+      if (ldrag.kind === 'from') na = Math.min(f, b - 2);
+      else if (ldrag.kind === 'to') nb = Math.max(f, a + 2);
+      else {
+        const len = b - a;
+        na = Math.min(Math.max(a + f - ldrag.f0, c.start), c.end - len);
+        nb = na + len;
+      }
+      e.from = na;
+      e.to = nb;
+    }
+    ldrag.moved = true;
+    if (ldrag.r.type === 'zoom') computeCentres();
+    seek(ldrag.kind === 'to' ? e.to : ldrag.kind === 'at' ? e.at : e.from);
+  });
+  const endDrag = () => {
+    const dr = ldrag;
+    ldrag = null;
+    if (!dr || !dr.moved || !st.detail) return;
+    const d = st.detail;
+    if (dr.r.type === 'slot') saveEffects({ slots: d.slots });
+    else if (dr.r.type === 'pause') saveEffects({ pauses: d.pauses }, null);
+    else saveEffects({ zooms: d.zooms });
+  };
+  fxc.addEventListener('pointerup', endDrag);
+  fxc.addEventListener('pointercancel', endDrag);
+  new ResizeObserver(() => drawLanes()).observe(fxc);
   function seek(f) {
     if (!st.clip) return;
     st.cur = Math.max(st.clip.start, Math.min(st.clip.end, Math.round(f)));
@@ -357,6 +789,7 @@ export async function viewClips(view, matchId, match, team, params, ui) {
   function step(n) { stopPlay(); seek(st.cur + n); }
   function stopPlay() {
     st.playing = false;
+    st.hold = null;
     if (!video.paused) video.pause();
     playBtn.textContent = '▶';
     playBtn.setAttribute('aria-label', 'Play (k)');
@@ -366,6 +799,7 @@ export async function viewClips(view, matchId, match, team, params, ui) {
     if (!st.clip || video.hidden) return;
     if (st.cur >= curEx().out) seek(curEx().in);
     st.playing = true;
+    st.prevF = st.cur - 1;  // a pause on this very frame holds too
     video.play().catch(() => stopPlay());
     playBtn.textContent = '❚❚';
     playBtn.setAttribute('aria-label', 'Pause (k)');
@@ -381,7 +815,7 @@ export async function viewClips(view, matchId, match, team, params, ui) {
     if (mode !== 'watch') stopPlay();
     overlay.style.cursor = mode === 'watch' ? 'default' : 'crosshair';
     if (st.clip) describe(st.clip);
-    drawOverlay();
+    draw();
   }
   const colorOf = (tid) => {
     const team = st.detail && st.detail.teams[String(tid)];
@@ -402,26 +836,45 @@ export async function viewClips(view, matchId, match, team, params, ui) {
     d.chains.forEach((ch, i) => {
       const p = ch.pts[f];
       if (!p) return;
+      const slot = d.slots[i];
+      const on = !slot || slotOn(slot, f);
+      if (!on && st.mode === 'watch') return;  // off on this frame: drawn faint only while editing
+      const op = on ? 1 : 0.25;
       const [tid, fx, fy, py, code] = p;
       const dashed = code === 'f' || code === 'a';
       if (ch.line === 'hl') {
-        overlay.append(svg('ellipse', { cx: fx, cy: fy, rx: 24, ry: 9, fill: 'none', stroke: '#FFD84D', 'stroke-width': 3, 'stroke-dasharray': dashed ? '6 4' : null }));
+        overlay.append(svg('ellipse', { cx: fx, cy: fy, rx: 24, ry: 9, fill: 'none', stroke: '#FFD84D', 'stroke-width': 3, 'stroke-dasharray': dashed ? '6 4' : null, opacity: op }));
         if (ch.label) {
-          const t = svg('text', { x: fx, y: fy - 95, class: 'ov-label', fill: '#FFD84D' });
+          const t = svg('text', { x: fx, y: fy - 95, class: 'ov-label', fill: '#FFD84D', opacity: op });
           t.textContent = ch.label;
           overlay.append(t);
         }
         return;
       }
-      const slot = d.slots[i];
       const col = ch.line === 'back' ? colorOf(slot ? slot.anchors[0][1] : tid) : '#FFFFFF';
-      overlay.append(svg('ellipse', { cx: fx, cy: fy, rx: 16, ry: 6, fill: 'none', stroke: col, 'stroke-width': dashed ? 1.5 : 2.5 }));
-      (lines[ch.line + col] = lines[ch.line + col] || { col, pts: [] }).pts.push([py, fx, fy]);
+      overlay.append(svg('ellipse', { cx: fx, cy: fy, rx: 16, ry: 6, fill: 'none', stroke: col, 'stroke-width': dashed ? 1.5 : 2.5, opacity: op }));
+      const key = ch.line + col + (on ? '' : '-off');
+      (lines[key] = lines[key] || { col, op, pts: [] }).pts.push([py, fx, fy]);
     });
-    for (const { col, pts } of Object.values(lines)) {
+    for (const { col, op, pts } of Object.values(lines)) {
       if (pts.length < 2) continue;
       pts.sort((a, b) => a[0] - b[0]);
-      overlay.append(svg('polyline', { points: pts.map(([, x, y]) => `${x},${y}`).join(' '), fill: 'none', stroke: col, 'stroke-width': 4, 'stroke-linejoin': 'round', opacity: 0.9 }));
+      overlay.append(svg('polyline', { points: pts.map(([, x, y]) => `${x},${y}`).join(' '), fill: 'none', stroke: col, 'stroke-width': 4, 'stroke-linejoin': 'round', opacity: 0.9 * op }));
+    }
+    if (st.mode === 'zoom') {
+      d.zooms.forEach((z, i) => {  // each zoom's box (where it is on this frame, when it follows a player)
+        const c = st.centres[i] && st.centres[i][Math.min(Math.max(f, z.from), z.to)];
+        const [cx, cy, w] = fitBox(c ? c[0] : z.box[0], c ? c[1] : z.box[1], z.box[2]);
+        const hh = (w * H) / W, sel = sameSel({ type: 'zoom', i });
+        const live = f >= z.from && f <= z.to;
+        overlay.append(svg('rect', { x: cx - w / 2, y: cy - hh / 2, width: w, height: hh, fill: 'none', stroke: FX_COL.zoom,
+          'stroke-width': sel ? 3 : 2, 'stroke-dasharray': live ? null : '8 6', opacity: sel || live ? 1 : 0.5 }));
+      });
+      if (st.zdrag) {
+        const [cx, cy, w] = st.zdrag.box;
+        const hh = (w * H) / W;
+        overlay.append(svg('rect', { x: cx - w / 2, y: cy - hh / 2, width: w, height: hh, fill: 'rgba(63,193,201,0.12)', stroke: '#FFFFFF', 'stroke-width': 2, 'stroke-dasharray': '6 4' }));
+      }
     }
   }
   function hitTest(x, y) {
@@ -435,7 +888,58 @@ export async function viewClips(view, matchId, match, team, params, ui) {
     }
     return bd < 60 ? best : null;
   }
+  const toVideo = (ev) => {
+    const r = overlay.getBoundingClientRect();
+    return [((ev.clientX - r.left) / r.width) * W, ((ev.clientY - r.top) / r.height) * H];
+  };
+  function dragBox(a, b) {
+    // a 16:9 box from corner a to b (as wide as the drag, or as tall if that is bigger)
+    const w = Math.max(Math.abs(b[0] - a[0]), (Math.abs(b[1] - a[1]) * W) / H);
+    const hh = (w * H) / W;
+    const cx = a[0] + (Math.sign(b[0] - a[0]) || 1) * (w / 2), cy = a[1] + (Math.sign(b[1] - a[1]) || 1) * (hh / 2);
+    return fitBox(cx, cy, w);
+  }
+  overlay.addEventListener('pointerdown', (ev) => {
+    if (st.mode !== 'zoom' || !st.detail) return;
+    const p = toVideo(ev);
+    st.zdrag = { a: p, box: fitBox(p[0], p[1], 1) };
+    overlay.setPointerCapture(ev.pointerId);
+  });
+  overlay.addEventListener('pointermove', (ev) => {
+    if (!st.zdrag) return;
+    st.zdrag.box = dragBox(st.zdrag.a, toVideo(ev));
+    st.zdrag.moved = true;
+    drawOverlay();
+  });
+  overlay.addEventListener('pointerup', () => {
+    const zd = st.zdrag;
+    st.zdrag = null;
+    if (!zd) return;
+    st.swallowClick = true;  // the click that ends the drag isn't a tap on the video
+    if (!zd.moved || zd.box[2] < 60) { msg.textContent = 'Drag a box round the part of the picture to zoom into'; drawOverlay(); return; }
+    const d = st.detail, c = st.clip, ex = c.export;
+    const box = zd.box.map((v) => Math.round(v * 10) / 10);
+    const k = W / box[2];
+    const note = k > SOFT_ZOOM ? ` That's ${k.toFixed(1)}×: past about ${SOFT_ZOOM}× the picture looks soft.` : '';
+    if (st.sel && st.sel.type === 'zoom' && d.zooms[st.sel.i]) {  // re-draw the selected zoom's box
+      const i = st.sel.i;
+      msg.textContent = 'Zoom box changed.' + note;
+      saveEffects({ zooms: d.zooms.map((z, j) => (j === i ? { ...z, box } : z)) });
+    } else {
+      let a = st.cur, b = Math.min(ex.out, st.cur + Math.round(3 * FPS));
+      if (b - a < FPS) { a = Math.max(ex.in, b - Math.round(3 * FPS)); }
+      const zooms = [...d.zooms, { from: a, to: b, box, follow: null }];
+      msg.textContent = `Zoom added: ${((b - a) / FPS).toFixed(1)} s from here. Drag its bar on the timeline to change when.` + note;
+      saveEffects({ zooms }, null).then(() => {
+        const i = st.detail ? st.detail.zooms.findIndex((z) => z.from === a && z.to === b) : -1;
+        if (i >= 0) { st.sel = { type: 'zoom', i }; draw(); }
+      });
+    }
+    setMode('watch');
+  });
   overlay.addEventListener('click', (ev) => {
+    if (st.swallowClick) { st.swallowClick = false; return; }
+    if (st.mode === 'zoom') return;
     if (st.mode === 'watch' || !st.detail) { togglePlay(); return; }
     const r = overlay.getBoundingClientRect();
     const x = ((ev.clientX - r.left) / r.width) * W, y = ((ev.clientY - r.top) / r.height) * H;
@@ -449,12 +953,11 @@ export async function viewClips(view, matchId, match, team, params, ui) {
     try {
       const r = await api(`/matches/${enc}/clips/${encodeURIComponent(id)}/marks`, { method: 'POST', body: { action, frame, tid } });
       if (!st.clip || st.clip.id !== id || !st.detail) return;
-      st.detail.slots = r.slots;
-      st.detail.chains = r.chains;
-      st.clip.n_marks = r.slots.length;
+      takeMarks(r);
+      if (action === 'clear') st.sel = null;
+      if (st.sel && !laneRows().some(sameSel)) st.sel = null;
       if (r.msg) msg.textContent = r.msg;
-      drawOverlay();
-      drawList();
+      draw();
     } catch (e) { toast(e.message, true); }
   }
 
@@ -470,6 +973,10 @@ export async function viewClips(view, matchId, match, team, params, ui) {
       m: async () => { const i = idx(); await setExport(st.clip.id, { keep: false }); gotoIndex(i + 1); },
       n: () => gotoIndex(idx() + 1), p: () => gotoIndex(idx() - 1),
       w: () => setMode('watch'), l: () => setMode('line'), h: () => setMode('highlight'),
+      f: () => addPause(), z: () => setMode(st.mode === 'zoom' ? 'watch' : 'zoom'),
+      '{': () => setSelEdge('from'), '}': () => setSelEdge('to'),
+      Delete: () => deleteSel(), Backspace: () => deleteSel(),
+      Escape: () => { st.sel = null; st.zdrag = null; if (st.mode !== 'watch') setMode('watch'); else draw(); },
     };
     if (acts[k]) { ev.preventDefault(); acts[k](); }
   }
