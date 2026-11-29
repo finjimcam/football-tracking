@@ -118,7 +118,7 @@ export async function viewClips(view, matchId, match, team, params, ui) {
     line: 'Lines: tap a player to add him to the back line, again for the midfield line, again to take him off.',
     highlight: 'Highlight: tap a player to put a ring and his name on him for the whole clip; tap again to remove it.',
     relink: 'Re-link: a mark lost its player (red / amber)? Tap the player it should be on.',
-    lens: 'Magnifier: click a spot (or drag out from it to set the size). It shows from this frame for 3 s: drag its bar on the timeline to change that.',
+    lens: 'Magnifier: click a spot (or drag out from it to set the size). Placed on a marked player, it follows him. It shows from this frame for 3 s: drag its bar on the timeline to change that.',
   };
   const modeBtns = {};
   const marksTools = h('div', { class: 'lines-tools', role: 'group', 'aria-label': 'Draw on this clip' },
@@ -928,6 +928,18 @@ export async function viewClips(view, matchId, match, team, params, ui) {
     const r = overlay.getBoundingClientRect();
     return [((ev.clientX - r.left) / r.width) * W, ((ev.clientY - r.top) / r.height) * H];
   };
+  function markedPlayerAt(x, y, reach) {
+    // the marked player (line or highlight) whose body is nearest (x, y) on this frame, within reach
+    const d = st.detail, f = st.cur, lift = E().follow_lift;
+    let best = null;
+    d.chains.forEach((ch, i) => {
+      const p = ch.pts[f];
+      if (!p || !d.slots[i]) return;
+      const dist = Math.min(Math.hypot(p[1] - x, p[2] - lift - y), Math.hypot(p[1] - x, p[2] - y));
+      if (dist <= reach && (!best || dist < best.dist)) best = { i, dist, at: [Math.round(p[1] * 10) / 10, Math.round((p[2] - lift) * 10) / 10], name: slotName(i) };
+    });
+    return best;
+  }
   overlay.addEventListener('pointerdown', (ev) => {
     if (st.mode !== 'lens' || !st.detail) return;
     const p = toVideo(ev);
@@ -949,18 +961,23 @@ export async function viewClips(view, matchId, match, team, params, ui) {
     st.swallowClick = true;  // the click that ends this isn't a tap on the video
     const d = st.detail, c = st.clip, ex = c.export;
     const [cx, cy, r] = ld.lens.map((v) => Math.round(v * 10) / 10);
+    // placed on a marked player: it follows him (centred on his body, as the export does)
+    const fol = markedPlayerAt(cx, cy, Math.max(r * 0.8, 70));
+    const at = fol ? fol.at : [cx, cy];
+    const who = fol ? `, following ${fol.name}` : '';
+    const hint = fol ? '' : ' To make one follow a player, put a Lines or Highlight mark on him and place it on him.';
     if (st.sel && st.sel.type === 'lens' && d.lenses[st.sel.i]) {  // move / resize the selected one
       const i = st.sel.i;
-      msg.textContent = 'Magnifier moved.';
-      saveEffects({ lenses: d.lenses.map((z, j) => (j === i ? { ...z, at: [cx, cy], r: ld.moved ? r : z.r } : z)) });
+      msg.textContent = `Magnifier moved${who}.` + hint;
+      saveEffects({ lenses: d.lenses.map((z, j) => (j === i ? { ...z, at, r: ld.moved ? r : z.r, follow: fol ? fol.i : null } : z)) });
     } else {
       // fully open on this frame (it opens over ease_s just before), on for 3 s
       let a = Math.max(ex.in, st.cur - Math.round(E().ease_s * FPS)), b = Math.min(ex.out, a + Math.round(3 * FPS));
       if (b - a < FPS) a = Math.max(ex.in, b - Math.round(3 * FPS));
-      const lenses = [...d.lenses, { from: a, to: b, at: [cx, cy], r, mag: 2, follow: null }];
-      msg.textContent = `Magnifier added (2×): ${((b - a) / FPS).toFixed(1)} s from here. Drag its bar on the timeline to change when; set how big it magnifies below.`;
+      const lenses = [...d.lenses, { from: a, to: b, at, r, mag: 2, follow: fol ? fol.i : null }];
+      msg.textContent = `Magnifier added (2×${who}): ${((b - a) / FPS).toFixed(1)} s from here. Drag its bar on the timeline to change when; set how big it magnifies below.` + hint;
       saveEffects({ lenses }, null).then(() => {
-        const i = st.detail ? st.detail.lenses.findIndex((z) => z.from === a && z.to === b && z.at[0] === cx) : -1;
+        const i = st.detail ? st.detail.lenses.findIndex((z) => z.from === a && z.to === b && z.at[0] === at[0]) : -1;
         if (i >= 0) { st.sel = { type: 'lens', i }; draw(); }
       });
     }
