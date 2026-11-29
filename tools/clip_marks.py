@@ -14,15 +14,18 @@ Saved in config/<id>_clips_marks.json:
     {"clips": {"<clip id>": {
         "slots": [{"line": "hl", "anchors": [[frame, track_id], ...], "from": frame, "to": frame}],
         "pauses": [{"at": frame, "s": 3.0}],
-        "zooms": [{"from": frame, "to": frame, "box": [cx, cy, w], "follow": slot index | null}]}}}
+        "lenses": [{"from": frame, "to": frame, "at": [cx, cy], "r": px, "mag": 2.0,
+                    "follow": slot index | null}]}}}
 
 Effects (issue #66), all optional so older files load unchanged:
     "from" / "to"  a mark is only drawn on these frames (missing: the whole clip)
     pauses         the export holds frame "at" for "s" seconds; marks that start on that
                    frame appear REVEAL_S into the hold ("stop, then show the line")
-    zooms          crop to a 16:9 box (centre cx, cy and width w, in track pixels, like the
-                   marks) for frames from..to, easing in and out over EASE_S; "follow"
-                   re-centres the box on that mark's player every frame
+    lenses         a magnifying glass: a circle of radius r (track pixels, like the marks)
+                   centred on (cx, cy) shows what is under it mag times bigger, for frames
+                   from..to; it opens and closes over EASE_S. "follow" keeps it on that
+                   mark's player. The rest of the picture stays as it is. (Older files
+                   had full-frame "zooms"; they load as lenses.)
 
 export_clips.py draws them into the exported MP4s; app/clips.py serves them.
 """
@@ -40,29 +43,45 @@ from gap_status import observed
 
 LINES = ("back", "mid", "hl")
 HL_COLOR = (77, 216, 255)  # BGR of #FFD84D, the app's accent
-EASE_S = 0.5         # zoom in / out over this long
+EASE_S = 0.5         # a lens opens / closes over this long
 REVEAL_S = 0.5       # marks starting on a pause frame appear this far into the hold
-FOLLOW_HALF = 7      # a followed zoom centres on the player's mean position over +-7 frames
-FOLLOW_LIFT = 80     # ... this far above his feet (track pixels), so the view is on his body
+FOLLOW_HALF = 7      # a followed lens centres on the player's mean position over +-7 frames
+FOLLOW_LIFT = 60     # ... this far above his feet (track pixels), so the lens is on his body
 MAX_PAUSE_S = 30.0
-MIN_ZOOM_W = 120     # narrowest zoom box (track pixels)
+MIN_LENS_R, MAX_LENS_R = 40, 400   # lens radius (track pixels)
+MIN_MAG, MAX_MAG = 1.25, 4.0
 
 
 def marks_path(match_id, config_dir=CONFIG_DIR):
     return Path(config_dir) / f"{match_id}_clips_marks.json"
 
 
-EMPTY = {"slots": [], "pauses": [], "zooms": []}
+EMPTY = {"slots": [], "pauses": [], "lenses": []}
 
 
 def load_effects(path):
-    """{clip_id: {"slots": [...], "pauses": [...], "zooms": [...]}} (missing file -> {})."""
+    """{clip_id: {"slots": [...], "pauses": [...], "lenses": [...]}} (missing file -> {})."""
     path = Path(path)
     if not path.exists():
         return {}
     with open(path, encoding="utf-8") as f:
         clips = json.load(f).get("clips", {})
-    return {k: {n: list(v.get(n) or []) for n in EMPTY} for k, v in clips.items()}
+    out = {}
+    for k, v in clips.items():
+        e = {n: list(v.get(n) or []) for n in EMPTY}
+        e["lenses"] += [lens_from_zoom(z) for z in v.get("zooms") or []]
+        out[k] = e
+    return out
+
+
+def lens_from_zoom(z):
+    """A full-frame zoom (#67's first version) as a lens over the same spot: the zoom box's
+    half-width becomes what the lens shows, at twice that radius (within limits)."""
+    cx, cy, w = (float(x) for x in z["box"])
+    a = max(w / 2, 1.0)
+    r = min(max(2 * a, 80.0), 300.0)
+    return {"from": int(z["from"]), "to": int(z["to"]), "at": [cx, cy], "r": round(r, 1),
+            "mag": round(min(max(r / a, MIN_MAG), MAX_MAG), 2), "follow": z.get("follow")}
 
 
 def load_marks(path):
@@ -71,8 +90,8 @@ def load_marks(path):
 
 
 def save_effects(path, effects):
-    """effects: {clip_id: {"slots", "pauses", "zooms"}}; clips with nothing on them are left out,
-    and so are empty pause / zoom lists (older readers see the same file as before)."""
+    """effects: {clip_id: {"slots", "pauses", "lenses"}}; clips with nothing on them are left out,
+    and so are empty pause / lens lists (older readers see the same file as before)."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     out = {}
@@ -87,7 +106,7 @@ def save_effects(path, effects):
 
 
 def save_marks(path, marks):
-    """Replace the slots of each clip in `marks`, keeping its pauses and zooms."""
+    """Replace the slots of each clip in `marks`, keeping its pauses and lenses."""
     eff = load_effects(path)
     for k, slots in marks.items():
         eff.setdefault(k, {n: [] for n in EMPTY})["slots"] = slots
@@ -141,23 +160,24 @@ def clean_pauses(pauses, lo, hi):
     return [out[k] for k in sorted(out)]
 
 
-def fit_box(cx, cy, w, width, height):
-    """A 16:9 (the video's shape) box of width w centred as near (cx, cy) as stays on screen."""
-    w = min(max(float(w), MIN_ZOOM_W), width)
-    h = w * height / width
-    return min(max(float(cx), w / 2), width - w / 2), min(max(float(cy), h / 2), height - h / 2), w
+def fit_lens(cx, cy, r, width, height):
+    """(cx, cy, r): radius within limits, centre kept on screen."""
+    r = min(max(float(r), MIN_LENS_R), MAX_LENS_R, min(width, height) / 2)
+    return min(max(float(cx), 0.0), width), min(max(float(cy), 0.0), height), r
 
 
-def clean_zooms(zooms, lo, hi, n_slots, width, height):
+def clean_lenses(lenses, lo, hi, n_slots, width, height):
     out = []
-    for z in zooms or []:
+    for z in lenses or []:
         r = _frame_range(z, lo, hi) or (lo, hi)
         if r[1] - r[0] < 2:
-            raise ValueError("A zoom needs at least a few frames")
-        cx, cy, w = fit_box(*z["box"], width, height)
+            raise ValueError("A magnifier needs at least a few frames")
+        cx, cy, rad = fit_lens(*z["at"], z.get("r", 150), width, height)
+        mag = min(max(float(z.get("mag", 2.0)), MIN_MAG), MAX_MAG)
         fol = z.get("follow")
         fol = int(fol) if fol is not None and 0 <= int(fol) < n_slots else None
-        out.append({"from": r[0], "to": r[1], "box": [round(cx, 1), round(cy, 1), round(w, 1)], "follow": fol})
+        out.append({"from": r[0], "to": r[1], "at": [round(cx, 1), round(cy, 1)], "r": round(rad, 1),
+                    "mag": round(mag, 2), "follow": fol})
     return sorted(out, key=lambda z: z["from"])
 
 
@@ -187,51 +207,55 @@ def follow_centres(chain, a, b, default):
     return {f: (v or first) for f, v in out.items()}
 
 
-def zoom_box(zoom, f, fps, width, height, centre=None):
-    """(x0, y0, w, h) of the view on frame f under this zoom (the full frame outside it), easing
-    from the full frame to the box over EASE_S at each end. centre: a followed player's (x, y)
-    on f, in place of the box's own. Same as clips.js zoomBox."""
-    a, b = zoom["from"], zoom["to"]
+def lens_at(lens, f, fps, width, height, centre=None):
+    """(cx, cy, r, mag) of the lens on frame f, or None outside it. It opens from nothing over
+    EASE_S and closes the same way. centre: a followed player's (x, y) on f, in place of the
+    lens's own. Same as clips.js lensAt."""
+    a, b = lens["from"], lens["to"]
     if not a <= f <= b:
-        return 0.0, 0.0, float(width), float(height)
+        return None
     ease = max(1.0, min(EASE_S * fps, (b - a) / 2))
     t = smoothstep(min((f - a) / ease, (b - f) / ease))
-    cx, cy, w = zoom["box"]
-    if centre:
-        cx, cy = centre
-    cx, cy, w = fit_box(cx, cy, w, width, height)
-    vw = width + (w - width) * t
-    vh = vw * height / width
-    x = width / 2 + (cx - width / 2) * t - vw / 2
-    y = height / 2 + (cy - height / 2) * t - vh / 2
-    return min(max(x, 0.0), width - vw), min(max(y, 0.0), height - vh), vw, vh
+    cx, cy = centre or lens["at"]
+    cx, cy, r = fit_lens(cx, cy, lens["r"], width, height)
+    return (cx, cy, r * t, float(lens["mag"])) if t > 0 else None
 
 
-def view_at(zooms, f, fps, width, height, centres=None):
-    """The view on frame f: the first zoom covering it, else the full frame. centres:
-    {zoom index: {frame: (x, y)}} for followed zooms."""
-    for i, z in enumerate(zooms or []):
-        if z["from"] <= f <= z["to"]:
-            return zoom_box(z, f, fps, width, height, (centres or {}).get(i, {}).get(f))
-    return 0.0, 0.0, float(width), float(height)
+def lenses_at(lenses, f, fps, width, height, centres=None):
+    """Every lens open on frame f: [(cx, cy, r, mag)]. centres: {lens index: {frame: (x, y)}}."""
+    out = []
+    for i, z in enumerate(lenses or []):
+        v = lens_at(z, f, fps, width, height, (centres or {}).get(i, {}).get(f))
+        if v:
+            out.append(v)
+    return out
 
 
-def zoom_frame(frame, box):
-    """Crop the frame to box (x0, y0, w, h in the frame's own pixels) and scale it back up."""
-    x0, y0, w, h = box
-    H, W = frame.shape[:2]
-    if w >= W - 0.5:
+def draw_lens(frame, cx, cy, r, mag):
+    """A magnifying glass on the frame (all in the frame's own pixels): what is under the circle,
+    mag times bigger, with a rim. Marks already drawn are magnified with the picture."""
+    r = int(round(r))
+    if r < 3:
         return frame
-    M = np.float32([[W / w, 0, -x0 * W / w], [0, H / h, -y0 * H / h]])
-    return cv2.warpAffine(frame, M, (W, H), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
-
-
-def zoom_items(items, box, scale, frame_w):
-    """Marks moved into a zoomed view: (items, scale) for draw_marks, which draws at
-    position * scale. box is in frame pixels."""
-    x0, y0, w, _h = box
-    k = frame_w / w
-    return [(ln, fx - x0 / scale, fy - y0 / scale, py, tid, st, ci) for ln, fx, fy, py, tid, st, ci in items], scale * k
+    H, W = frame.shape[:2]
+    d = 2 * r + 1
+    M = np.float32([[mag, 0, r - mag * cx], [0, mag, r - mag * cy]])  # frame -> lens patch
+    patch = cv2.warpAffine(frame, M, (d, d), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
+    mask = np.zeros((d, d), np.uint8)
+    cv2.circle(mask, (r, r), r, 255, -1, cv2.LINE_AA)
+    x0, y0 = int(round(cx)) - r, int(round(cy)) - r
+    fx0, fy0, fx1, fy1 = max(x0, 0), max(y0, 0), min(x0 + d, W), min(y0 + d, H)
+    if fx1 <= fx0 or fy1 <= fy0:
+        return frame
+    px0, py0 = fx0 - x0, fy0 - y0
+    roi = frame[fy0:fy1, fx0:fx1]
+    p = patch[py0:py0 + (fy1 - fy0), px0:px0 + (fx1 - fx0)]
+    m = mask[py0:py0 + (fy1 - fy0), px0:px0 + (fx1 - fx0), None].astype(np.float32) / 255
+    roi[:] = (p * m + roi * (1 - m)).astype(np.uint8)
+    c = (int(round(cx)), int(round(cy)))
+    cv2.circle(frame, c, r + 2, (20, 20, 20), 5, cv2.LINE_AA)
+    cv2.circle(frame, c, r, (255, 255, 255), 3, cv2.LINE_AA)
+    return frame
 
 
 def timeline(a, b, pauses, fps):

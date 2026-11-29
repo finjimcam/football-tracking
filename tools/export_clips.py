@@ -14,8 +14,8 @@ Each clip has a bar along the bottom: what it is, the team, the player (when
 known) and the match clock. Lines and highlighted players drawn on a clip in
 the panel (config/<id>_clips_marks.json, clip_marks.py) are drawn in too, with their
 effects (issue #66): marks only on their own frames, pauses (the frame held, marks that
-start on it appearing a moment in) and zooms (cropped and scaled up, the marks drawn after
-so they stay sharp). Clips with no team (the detector couldn't tell) go in with both
+start on it appearing a moment in) and magnifiers (a circle showing what is under it bigger,
+marks included). Clips with no team (the detector couldn't tell) go in with both
 teams. --group limits it to one heading.
 
     python tools/export_clips.py --match-id <id> --team team_b [--group set_pieces]
@@ -158,17 +158,17 @@ def marks_on(items, slots, f, hold, pause_at, reveal_f):
 
 
 def write_clip(cap, writer, c, s, b, fps, meta, scale, eff, mk, bar, on_frame):
-    """Write one clip's frames s..b with its pauses, zooms and marks; returns frames written."""
+    """Write one clip's frames s..b with its pauses, magnifiers and marks; returns frames written."""
     slots = eff["slots"]
     pauses = [p for p in eff["pauses"] if s <= p["at"] <= b]
-    zooms = eff["zooms"]
+    lenses = eff["lenses"]
     pause_at = {p["at"] for p in pauses}
     reveal_f = int(round(CM.REVEAL_S * fps))
-    tw, th = meta["width"] / scale, meta["height"] / scale  # track pixels, as the marks and zooms are
+    tw, th = meta["width"] / scale, meta["height"] / scale  # track pixels, as the marks and lenses are
     centres = {}
-    for i, z in enumerate(zooms):
+    for i, z in enumerate(lenses):
         if z.get("follow") is not None and mk and z["follow"] < len(mk[3]):
-            centres[i] = CM.follow_centres(mk[3][z["follow"]], z["from"], z["to"], tuple(z["box"][:2]))
+            centres[i] = CM.follow_centres(mk[3][z["follow"]], z["from"], z["to"], tuple(z["at"]))
     cap.set(cv2.CAP_PROP_POS_FRAMES, s)
     base, n = None, 0
     for f, hold in CM.timeline(s, b, pauses, fps):
@@ -176,16 +176,12 @@ def write_clip(cap, writer, c, s, b, fps, meta, scale, eff, mk, bar, on_frame):
             ok, base = cap.read()
             if not ok:
                 break
-        x0, y0, w, h = CM.view_at(zooms, f, fps, tw, th, centres)
-        box = (x0 * scale, y0 * scale, w * scale, h * scale)
-        frame = CM.zoom_frame(base, box) if w < tw - 0.5 else base.copy()
+        frame = base.copy()
         items = marks_on(mk[0].get(f), slots, f, hold, pause_at, reveal_f) if mk else []
         if items:
-            if w < tw - 0.5:
-                items, sc = CM.zoom_items(items, box, scale, meta["width"])
-            else:
-                sc = scale
-            CM.draw_marks(frame, items, mk[1], mk[2], sc)
+            CM.draw_marks(frame, items, mk[1], mk[2], scale)
+        for cx, cy, r, mag in CM.lenses_at(lenses, f, fps, tw, th, centres):
+            CM.draw_lens(frame, cx * scale, cy * scale, r * scale, mag)
         draw_bar(frame, bar(f), (f - s) / max(b - s, 1))
         writer.write(frame)
         n += 1
@@ -289,7 +285,7 @@ def main():
                      "marks": len(marks.get(c["id"], [])),
                      "player": c.get("player_name", ""), "to_player": c.get("to_player_name", ""),
                      "x": c.get("x", ""), "y": c.get("y", ""),
-                     "pauses": len([q for q in eff["pauses"] if s <= q["at"] <= b]), "zooms": len(eff["zooms"])})
+                     "pauses": len([q for q in eff["pauses"] if s <= q["at"] <= b]), "magnifiers": len(eff["lenses"])})
     cap.release()
     with open(work / "clips.csv", "w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=list(rows[0]))

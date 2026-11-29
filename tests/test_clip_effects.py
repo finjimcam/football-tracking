@@ -1,5 +1,5 @@
 """Issue #66: effects on the Clips panel's clips: marks drawn on part of a clip only,
-pauses (a held frame) and zooms, saved beside the marks in config/<id>_clips_marks.json
+pauses (a held frame) and magnifiers, saved beside the marks in config/<id>_clips_marks.json
 (tools/clip_marks.py) and drawn into the export (tools/export_clips.py)."""
 import json
 import subprocess
@@ -33,35 +33,31 @@ def test_a_pause_adds_exactly_its_seconds_of_frames():
     assert CM.pause_seconds([{"at": 104, "s": 2.0}, {"at": 500, "s": 9}], 100, 109) == 2.0
 
 
-def test_zoom_eases_in_holds_and_eases_out():
-    z = {"from": 100, "to": 200, "box": [480, 270, 640], "follow": None}
-    assert CM.zoom_box(z, 99, FPS, W, H) == (0.0, 0.0, W, H)  # before: whole frame
-    assert CM.zoom_box(z, 100, FPS, W, H) == pytest.approx((0, 0, W, H))  # starts from the whole frame
-    mid = CM.zoom_box(z, 150, FPS, W, H)
-    assert mid == pytest.approx((160, 90, 640, 360))  # the box itself, 16:9
-    half = CM.zoom_box(z, 100 + round(CM.EASE_S * FPS / 2), FPS, W, H)
-    assert 640 < half[2] < W  # on the way in
-    assert CM.zoom_box(z, 200, FPS, W, H) == pytest.approx((0, 0, W, H))
-    # a box past the edge is moved back on screen; a followed centre replaces the box's own
-    edge = CM.zoom_box(dict(z, box=[1900, 1070, 640]), 150, FPS, W, H)
-    assert edge == pytest.approx((W - 640, H - 360, 640, 360))
-    fol = CM.zoom_box(z, 150, FPS, W, H, centre=(960, 540))
-    assert fol == pytest.approx((640, 360, 640, 360))
+def test_magnifier_opens_holds_and_closes():
+    z = {"from": 100, "to": 200, "at": [480, 270], "r": 150, "mag": 2.0, "follow": None}
+    assert CM.lens_at(z, 99, FPS, W, H) is None and CM.lens_at(z, 100, FPS, W, H) is None  # closed
+    assert CM.lens_at(z, 150, FPS, W, H) == pytest.approx((480, 270, 150, 2.0))
+    half = CM.lens_at(z, 100 + round(CM.EASE_S * FPS / 2), FPS, W, H)
+    assert 0 < half[2] < 150  # opening
+    assert CM.lens_at(z, 200, FPS, W, H) is None
+    # a followed centre replaces the lens's own; the lens stays on screen
+    assert CM.lens_at(z, 150, FPS, W, H, centre=(960, 540))[:2] == (960, 540)
+    assert CM.lens_at(dict(z, at=[2500, -40]), 150, FPS, W, H)[:2] == (W, 0)
+    assert len(CM.lenses_at([z, dict(z, at=[100, 100])], 150, FPS, W, H)) == 2
 
 
-def test_zoomed_marks_land_on_the_players():
-    # a player at the box centre is drawn at the frame centre, twice the size
-    z = {"from": 0, "to": 100, "box": [600, 400, 960], "follow": None}
-    box = CM.zoom_box(z, 50, FPS, W, H)
-    items, sc = CM.zoom_items([("hl", 600.0, 400.0, 30.0, 7, "obs", 0)], box, 1.0, 1920)
-    assert sc == pytest.approx(2.0)
-    assert items[0][1] * sc == pytest.approx(960) and items[0][2] * sc == pytest.approx(540)
-    # and the picture moves the same way: a white dot at (600, 400) ends up at the centre
+def test_magnifier_shows_what_is_under_it_bigger_and_leaves_the_rest():
     frame = np.zeros((1080, 1920, 3), np.uint8)
-    cv2.circle(frame, (600, 400), 6, (255, 255, 255), -1)
-    out = CM.zoom_frame(frame, box)
-    ys, xs = np.nonzero(out[:, :, 0] > 128)
-    assert abs(xs.mean() - 960) < 2 and abs(ys.mean() - 540) < 2
+    cv2.circle(frame, (1020, 540), 6, (255, 255, 255), -1)  # 60 px right of the lens centre
+    cv2.circle(frame, (300, 300), 6, (0, 0, 255), -1)        # far outside it
+    before = frame.copy()
+    CM.draw_lens(frame, 960, 540, 200, 2.0)
+    inside = frame[340:741, 760:1161, 0] > 128
+    inside[:, :] &= np.hypot(*np.meshgrid(np.arange(401) - 200, np.arange(401) - 200)) < 190  # not the rim
+    ys, xs = np.nonzero(inside)
+    assert abs(xs.mean() + 760 - 1080) < 2 and abs(ys.mean() + 340 - 540) < 2  # 60 px -> 120 px out
+    assert np.array_equal(frame[280:320, 280:320], before[280:320, 280:320])
+    assert frame[540, 960 + 200].tolist() == [255, 255, 255]  # the rim
 
 
 def test_follow_centres_smooth_and_hold_where_the_player_is_lost():
@@ -92,11 +88,11 @@ def test_cleaning_effects():
         CM.clean_pauses([{"at": 5, "s": 1}], 10, 100)
     with pytest.raises(ValueError):
         CM.clean_pauses([{"at": 20, "s": 60}], 10, 100)
-    z = CM.clean_zooms([{"from": 20, "to": 50, "box": [5, 5, 10], "follow": 4}], 10, 100, 2, W, H)[0]
-    assert z["box"] == pytest.approx([CM.MIN_ZOOM_W / 2, CM.MIN_ZOOM_W * 9 / 32, CM.MIN_ZOOM_W], abs=0.06)
-    assert z["follow"] is None
+    z = CM.clean_lenses([{"from": 20, "to": 50, "at": [-5, 5], "r": 5, "mag": 9, "follow": 4}], 10, 100, 2, W, H)[0]
+    assert (z["at"], z["r"], z["mag"], z["follow"]) == ([0, 5], CM.MIN_LENS_R, CM.MAX_MAG, None)
+    assert CM.clean_lenses([{"from": 20, "to": 50, "at": [5, 5]}], 10, 100, 0, W, H)[0]["mag"] == 2.0
     with pytest.raises(ValueError):
-        CM.clean_zooms([{"from": 20, "to": 21, "box": [500, 500, 500]}], 10, 100, 0, W, H)
+        CM.clean_lenses([{"from": 20, "to": 21, "at": [500, 500]}], 10, 100, 0, W, H)
 
 
 def test_older_marks_files_load_and_saving_marks_keeps_effects(tmp_path):
@@ -108,9 +104,19 @@ def test_older_marks_files_load_and_saving_marks_keeps_effects(tmp_path):
     eff["a"]["pauses"] = [{"at": 3, "s": 2.0}]
     CM.save_effects(p, eff)
     CM.save_marks(p, {"a": []})  # the phase-style save of slots only
-    assert CM.load_effects(p)["a"] == {"slots": [], "pauses": [{"at": 3, "s": 2.0}], "zooms": []}
+    assert CM.load_effects(p)["a"] == {"slots": [], "pauses": [{"at": 3, "s": 2.0}], "lenses": []}
     raw = json.loads(p.read_text())["clips"]["a"]
-    assert "zooms" not in raw  # empty lists aren't written
+    assert "lenses" not in raw  # empty lists aren't written
+
+
+def test_full_frame_zooms_from_before_load_as_magnifiers(tmp_path):
+    p = tmp_path / "m_clips_marks.json"
+    p.write_text(json.dumps({"clips": {"a": {"zooms": [
+        {"from": 10, "to": 100, "box": [868.6, 316.6, 152.6], "follow": None}]}}}))
+    (lens,) = CM.load_effects(p)["a"]["lenses"]
+    assert lens["at"] == [868.6, 316.6] and lens["r"] == pytest.approx(152.6) and lens["mag"] == 2.0
+    CM.save_effects(p, CM.load_effects(p))
+    assert list(json.loads(p.read_text())["clips"]["a"]) == ["slots", "lenses"]  # the old key goes
 
 
 # ---------------------------------------------------------------- app + export
@@ -138,42 +144,44 @@ def first_two(d):
 def test_effects_api(client, root):
     base = f"/api/matches/{MID}/clips/corner-100"
     d = client.get(base).json()
-    assert d["pauses"] == [] and d["zooms"] == [] and d["effects"]["ease_s"] == CM.EASE_S
+    assert d["pauses"] == [] and d["lenses"] == [] and d["effects"]["ease_s"] == CM.EASE_S
     f, t1, t2 = first_two(d)
     client.post(f"{base}/marks", json={"action": "highlight", "frame": f, "tid": t1})
     r = client.post(f"{base}/marks", json={"action": "line", "frame": f, "tid": t2}).json()
     slots = r["slots"]
     slots[1].update({"from": 90, "to": 120})
     r = client.post(f"{base}/marks", json={"action": "set", "slots": slots, "pauses": [{"at": 90, "s": 2}],
-                                           "zooms": [{"from": 70, "to": 130, "box": [320, 180, 320], "follow": 0}]})
+                                           "lenses": [{"from": 70, "to": 130, "at": [320, 180], "r": 100,
+                                                       "mag": 2.5, "follow": 0}]})
     assert r.status_code == 200, r.text
     r = r.json()
     assert (r["slots"][1]["from"], r["slots"][1]["to"]) == (90, 120)
-    assert r["pauses"] == [{"at": 90, "s": 2.0}] and r["zooms"][0]["follow"] == 0
-    # tapping more marks keeps the effects, and the zoom keeps following the same player
+    assert r["pauses"] == [{"at": 90, "s": 2.0}] and r["lenses"][0]["follow"] == 0 and r["lenses"][0]["mag"] == 2.5
+    # tapping more marks keeps the effects, and the magnifier keeps following the same player
     r = client.post(f"{base}/marks", json={"action": "highlight", "frame": f, "tid": t1}).json()  # highlight off
-    assert [s["line"] for s in r["slots"]] == ["back"] and r["zooms"][0]["follow"] is None and r["pauses"]
+    assert [s["line"] for s in r["slots"]] == ["back"] and r["lenses"][0]["follow"] is None and r["pauses"]
     assert (r["slots"][0]["from"], r["slots"][0]["to"]) == (90, 120)  # the range stays with its mark
     # bad effects are refused and nothing changes
     assert client.post(f"{base}/marks", json={"action": "set", "pauses": [{"at": 5000, "s": 2}]}).status_code == 409
-    assert client.post(f"{base}/marks", json={"action": "set", "zooms": [{"from": 70}]}).status_code == 409
+    assert client.post(f"{base}/marks", json={"action": "set", "lenses": [{"from": 70}]}).status_code == 409
     assert client.get(base).json()["pauses"] == [{"at": 90, "s": 2.0}]
     s = client.get(f"/api/matches/{MID}/clips", params={"team": "team_a"}).json()
     c = s["groups"][0]["kinds"][2]["clips"][0]
     assert (c["n_marks"], c["n_effects"], c["pause_s"]) == (1, 3, 2.0)
     # clear takes everything off
     r = client.post(f"{base}/marks", json={"action": "clear"}).json()
-    assert r["slots"] == [] and r["pauses"] == [] and r["zooms"] == []
+    assert r["slots"] == [] and r["pauses"] == [] and r["lenses"] == []
     assert json.loads((root / "config" / f"{MID}_clips_marks.json").read_text())["clips"] == {}
 
 
-def test_export_plays_pauses_and_zooms(client, root):
+def test_export_plays_pauses_and_magnifiers(client, root):
     base = f"/api/matches/{MID}/clips/corner-100"
     d = client.get(base).json()
     f, t1, _ = first_two(d)
     client.post(f"{base}/marks", json={"action": "highlight", "frame": f, "tid": t1})
     client.post(f"{base}/marks", json={"action": "set", "pauses": [{"at": 100, "s": 1.5}],
-                                       "zooms": [{"from": 60, "to": 160, "box": [320, 180, 320], "follow": 0}]})
+                                       "lenses": [{"from": 60, "to": 160, "at": [320, 180], "r": 80, "mag": 2,
+                                                   "follow": 0}]})
     client.put(f"/api/matches/{MID}/clips/shot-300/export", json={"keep": False})
     r = subprocess.run([sys.executable, str(ROOT / "tools" / "export_clips.py"), "--match-id", MID, "--team", "team_a"],
                        cwd=root, capture_output=True, text=True)
@@ -181,7 +189,7 @@ def test_export_plays_pauses_and_zooms(client, root):
     z = zipfile.ZipFile(root / "outputs" / "videos" / f"{MID}_team_a_clips.zip")
     z.extractall(root / "unz")
     rows = pd.read_csv(root / "unz" / "clips.csv")
-    assert rows["pauses"].tolist() == [1] and rows["zooms"].tolist() == [1]
+    assert rows["pauses"].tolist() == [1] and rows["magnifiers"].tolist() == [1]
     assert rows["seconds"].iat[0] == round(101 / FPS + 1.5, 1)
     cap = cv2.VideoCapture(str(root / "unz" / rows["file"].iat[0]))
     frames = []
