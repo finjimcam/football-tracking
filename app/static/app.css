@@ -220,7 +220,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .clip-view { position: absolute; inset: 0; transform-origin: 0 0; }
 .clip-fx { touch-action: none; user-select: none; }
 .clip-chip { right: auto; left: 8px; color: #D9C6FF; border-color: #6B4FA8; }
-.clip-chip-zoom { color: #9FE6EA; border-color: #2B7C82; }
+.clip-lens { pointer-events: none; }
 .clip-sel { padding: 6px 8px; border: 1px solid var(--line-2); border-radius: 6px; background: #14171B; }
 .lines-tools { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .lines-tools .btn { min-width: 44px; min-height: 36px; }

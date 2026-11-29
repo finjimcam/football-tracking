@@ -3,20 +3,22 @@
 // keep or drop it, trim it, and export a team's kept clips as a zip of MP4s
 // (tools/export_clips.py), in folders per heading.
 // Effects (issue #66): marks drawn on part of the clip only, pauses (hold a frame) and
-// zooms, all on an effects timeline under the video modelled on the Tracking tab's lanes.
-// The preview plays them as the export will (tools/clip_marks.py has the same zoom maths).
+// magnifiers (a circle showing what is under it bigger), all on an effects timeline under the
+// video modelled on the Tracking tab's lanes. The preview plays them as the export will
+// (tools/clip_marks.py has the same lens maths).
 
 const KEYS_HELP = [
   ['k', 'play / pause'], ['a / d', '−/+ 0.5 s'], ['A / D', '−/+ 2 s'], [', / .', '−/+ 1 frame'],
   ['[ / ]', 'start / end the clip here'], ['+', 'add 5 s to the end'], ['e', 'keep / drop this clip'], ['m', 'drop this clip + next'], ['n / p', 'next / previous clip'],
   ['w / l / h', 'watch / lines / highlight mode (tap players to draw)'],
-  ['f', 'pause here (hold this frame)'], ['z', 'zoom mode: drag a box on the video'],
+  ['f', 'pause here (hold this frame)'], ['z', 'magnifier: click a spot, or drag out from it for the size'],
   ['{ / }', 'selected effect starts / ends here'], ['Delete', 'remove the selected effect'], ['Esc', 'deselect'],
 ];
 const LINE_NAME = { back: 'Back line', mid: 'Midfield', hl: 'Highlight' };
-const FX_COL = { pause: '#B78CFF', zoom: '#3FC1C9', hl: '#FFD84D', mid: '#FFFFFF' };
+const FX_COL = { pause: '#B78CFF', lens: '#3FC1C9', hl: '#FFD84D', mid: '#FFFFFF' };
+const MAGS = [1.5, 2, 2.5, 3, 4];
+const LENS_R = 150;  // a clicked (not dragged) magnifier's radius, video pixels
 const LABEL_W = 150, RULER_H = 26, ROW_H = 20;
-const SOFT_ZOOM = 2.5;  // beyond this the zoom shows the video's own pixels: looks soft
 const smoothstep = (t) => { t = Math.min(Math.max(t, 0), 1); return t * t * (3 - 2 * t); };
 const HOW = {
   'stoppage, dead ball': 'play stopped, then the ball was kicked from still',
@@ -60,7 +62,7 @@ export async function viewClips(view, matchId, match, team, params, ui) {
   const IMG_W = Math.min(W, 1280);
   const all = () => sum.groups.flatMap((g) => g.kinds.flatMap((k) => k.clips));
   const st = { clip: null, cur: 0, playing: false, mode: 'watch', detail: null, sel: null, hold: null, prevF: 0,
-    centres: {}, zdrag: null };
+    centres: {}, ldrag: null };
   const open = new Set(JSON.parse(sessionStorageGet('clips-open') || '["set_pieces"]'));
 
   // ---------- layout ----------
@@ -78,13 +80,13 @@ export async function viewClips(view, matchId, match, team, params, ui) {
   const video = h('video', { class: 'lines-img', muted: true, playsinline: true, preload: 'auto', 'aria-label': 'Clip video' });
   video.muted = true;
   const overlay = svg('svg', { viewBox: `0 0 ${W} ${H}`, class: 'lines-svg', role: 'img', 'aria-label': 'Players, lines and highlights' });
-  // the zoom preview scales this layer (video + marks together), as the export crops and scales
-  const viewEl = h('div', { class: 'clip-view' }, img, video, overlay);
+  // magnifiers: the picture under each lens, drawn bigger on this canvas (the marks are an SVG copy on top)
+  const lensCv = h('canvas', { class: 'lines-img clip-lens', width: W, height: H, 'aria-hidden': 'true' });
+  const viewEl = h('div', { class: 'clip-view' }, img, video, lensCv, overlay);
   const holdChip = h('div', { class: 'trk-chip mono clip-chip', hidden: true });
-  const zoomChip = h('div', { class: 'trk-chip mono clip-chip-zoom', hidden: true });
-  const stage = h('div', { class: 'lines-stage', style: `aspect-ratio:${W}/${H}` }, viewEl, holdChip, zoomChip);
+  const stage = h('div', { class: 'lines-stage', style: `aspect-ratio:${W}/${H}` }, viewEl, holdChip);
   const fxc = h('canvas', { class: 'trk-lanes clip-fx', role: 'img',
-    'aria-label': 'Effects timeline: the clip (trim and added time) on top, a lane per mark, pause and zoom. Click to seek, drag a bar or its ends to change when it is on' });
+    'aria-label': 'Effects timeline: the clip (trim and added time) on top, a lane per mark, pause and magnifier. Click to seek, drag a bar or its ends to change when it is on' });
   const btn = (label, aria, fn, cls) => h('button', { type: 'button', class: 'btn small ' + (cls || ''), 'aria-label': aria, title: aria, onclick: fn }, label);
   const playBtn = btn('▶', 'Play (k)', () => togglePlay());
   const transport = h('div', { class: 'lines-tools' },
@@ -110,19 +112,19 @@ export async function viewClips(view, matchId, match, team, params, ui) {
     line: 'Lines: tap a player to add him to the back line, again for the midfield line, again to take him off.',
     highlight: 'Highlight: tap a player to put a ring and his name on him for the whole clip; tap again to remove it.',
     relink: 'Re-link: a mark lost its player (red / amber)? Tap the player it should be on.',
-    zoom: 'Zoom: drag a box on the video. It zooms in from this frame for 3 s (drag the bar on the timeline to change that).',
+    lens: 'Magnifier: click a spot (or drag out from it to set the size). It shows from this frame for 3 s: drag its bar on the timeline to change that.',
   };
   const modeBtns = {};
   const marksTools = h('div', { class: 'lines-tools', role: 'group', 'aria-label': 'Draw on this clip' },
     h('span', { class: 'section-label' }, 'Draw'),
-    ...[['watch', 'Watch'], ['line', 'Lines'], ['highlight', 'Highlight'], ['relink', 'Re-link'], ['zoom', 'Zoom']].map(([k, label]) => {
+    ...[['watch', 'Watch'], ['line', 'Lines'], ['highlight', 'Highlight'], ['relink', 'Re-link'], ['lens', 'Magnifier']].map(([k, label]) => {
       modeBtns[k] = h('button', { type: 'button', class: 'btn small' + (k === 'watch' ? ' primary' : ''),
         'aria-pressed': String(k === 'watch'), onclick: () => setMode(k) }, label);
       return modeBtns[k];
     }),
     btn('Pause here', 'Hold this frame in the export (f)', () => addPause()),
-    btn('Clear all', 'Remove every line, highlight, pause and zoom from this clip',
-      () => { if (confirm('Remove every line, highlight, pause and zoom from this clip?')) mark('clear'); }),
+    btn('Clear all', 'Remove every line, highlight, pause and magnifier from this clip',
+      () => { if (confirm('Remove every line, highlight, pause and magnifier from this clip?')) mark('clear'); }),
     h('div', { class: 'spacer' }), h('span', { class: 'muted', style: 'font-size:12px' }, 'Marks and effects are drawn into the export'));
   const selBar = h('div', { class: 'lines-tools clip-sel', role: 'group', 'aria-label': 'Selected effect', hidden: true });
   const fxLegend = h('div', { class: 'legend' },
@@ -130,7 +132,7 @@ export async function viewClips(view, matchId, match, team, params, ui) {
     h('span', {}, h('i', { style: 'background:#6CABDD' }), 'Back line (team colour)'),
     h('span', {}, h('i', { style: `background:${FX_COL.mid}` }), 'Midfield'),
     h('span', {}, h('i', { style: `background:${FX_COL.pause};transform:rotate(45deg);width:8px` }), 'Pause'),
-    h('span', {}, h('i', { style: `background:${FX_COL.zoom}` }), 'Zoom'),
+    h('span', {}, h('i', { style: `background:${FX_COL.lens};border-radius:50%;width:10px;height:10px` }), 'Magnifier'),
     h('span', {}, h('i', { style: 'background:repeating-linear-gradient(45deg,#4DA3FF 0 3px,#2A2F36 3px 6px)' }), 'Added time'));
 
   const exportSummary = h('span', { class: 'muted mono', style: 'font-size:11px' });
@@ -302,8 +304,8 @@ export async function viewClips(view, matchId, match, team, params, ui) {
   function setDetail(d) {
     st.detail = d;
     d.pauses = d.pauses || [];
-    d.zooms = d.zooms || [];
-    d.effects = d.effects || { ease_s: 0.5, reveal_s: 0.5, follow_half: 7, follow_lift: 80, min_zoom_w: 120 };
+    d.lenses = d.lenses || [];
+    d.effects = d.effects || EFFECTS0;
     computeCentres();
     draw();
   }
@@ -385,20 +387,21 @@ export async function viewClips(view, matchId, match, team, params, ui) {
     exportInfo.textContent = ex.keep ? `${((ex.out - ex.in + 1) / FPS).toFixed(1)} s${ex.added_f ? ` · +${Math.round(ex.added_f / FPS)} s added` : ''}${ex.trimmed ? ' · trimmed' : ''}` : 'dropped';
     drawLanes();
     drawSel();
-    applyView();
     drawOverlay();
+    drawLensPicture();
     drawChips();
   }
 
   // ---------- effects: data ----------
-  const E = () => (st.detail && st.detail.effects) || { ease_s: 0.5, reveal_s: 0.5, follow_half: 7, follow_lift: 80, min_zoom_w: 120 };
+  const EFFECTS0 = { ease_s: 0.5, reveal_s: 0.5, follow_half: 7, follow_lift: 60, min_r: 40, max_r: 400, min_mag: 1.25, max_mag: 4 };
+  const E = () => (st.detail && st.detail.effects) || EFFECTS0;
   function laneRows() {
     const d = st.detail;
     if (!d) return [];
     return [...d.slots.map((_, i) => ({ type: 'slot', i })), ...d.pauses.map((_, i) => ({ type: 'pause', i })),
-      ...d.zooms.map((_, i) => ({ type: 'zoom', i }))];
+      ...d.lenses.map((_, i) => ({ type: 'lens', i }))];
   }
-  const effOf = (r) => (r.type === 'slot' ? st.detail.slots : r.type === 'pause' ? st.detail.pauses : st.detail.zooms)[r.i];
+  const effOf = (r) => (r.type === 'slot' ? st.detail.slots : r.type === 'pause' ? st.detail.pauses : st.detail.lenses)[r.i];
   const sameSel = (r) => st.sel && r && st.sel.type === r.type && st.sel.i === r.i;
   function slotName(i) {
     const d = st.detail, sl = d.slots[i];
@@ -409,7 +412,7 @@ export async function viewClips(view, matchId, match, team, params, ui) {
     const e = effOf(r);
     if (r.type === 'slot') return `${LINE_NAME[e.line]} · ${slotName(r.i)}`;
     if (r.type === 'pause') return `Pause · ${e.s} s`;
-    return `Zoom ${(W / e.box[2]).toFixed(1)}×${e.follow != null ? ' · follow' : ''}`;
+    return `Magnifier ${e.mag}×${e.follow != null ? ' · follow' : ''}`;
   }
   function laneColor(r) {
     const e = effOf(r);
@@ -419,7 +422,7 @@ export async function viewClips(view, matchId, match, team, params, ui) {
   function spanOf(r) {
     const e = effOf(r), c = st.clip;
     if (r.type === 'pause') return [e.at, e.at];
-    if (r.type === 'zoom') return [e.from, e.to];
+    if (r.type === 'lens') return [e.from, e.to];
     return [e.from != null ? e.from : c.start, e.to != null ? e.to : c.end];
   }
   function slotOn(sl, f) {
@@ -428,11 +431,10 @@ export async function viewClips(view, matchId, match, team, params, ui) {
     if (st.hold && st.hold.at === f && sl.from === f) return performance.now() - st.hold.t0 >= E().reveal_s * 1000;
     return true;
   }
-  // zoom maths: the same as tools/clip_marks.py (fit_box, follow_centres, zoom_box)
-  function fitBox(cx, cy, w) {
-    w = Math.min(Math.max(w, E().min_zoom_w), W);
-    const hh = (w * H) / W;
-    return [Math.min(Math.max(cx, w / 2), W - w / 2), Math.min(Math.max(cy, hh / 2), H - hh / 2), w];
+  // lens maths: the same as tools/clip_marks.py (fit_lens, follow_centres, lens_at)
+  function fitLens(cx, cy, r) {
+    r = Math.min(Math.max(r, E().min_r), E().max_r, Math.min(W, H) / 2);
+    return [Math.min(Math.max(cx, 0), W), Math.min(Math.max(cy, 0), H), r];
   }
   function followCentres(ch, a, b, def) {
     const out = {}, half = E().follow_half, lift = E().follow_lift;
@@ -454,37 +456,39 @@ export async function viewClips(view, matchId, match, team, params, ui) {
     st.centres = {};
     const d = st.detail;
     if (!d) return;
-    d.zooms.forEach((z, i) => {
-      if (z.follow != null && d.chains[z.follow]) st.centres[i] = followCentres(d.chains[z.follow], z.from, z.to, z.box.slice(0, 2));
+    d.lenses.forEach((z, i) => {
+      if (z.follow != null && d.chains[z.follow]) st.centres[i] = followCentres(d.chains[z.follow], z.from, z.to, z.at);
     });
   }
-  function zoomBox(z, f, centre) {
-    if (f < z.from || f > z.to) return [0, 0, W, H];
+  function lensAt(z, f, centre) {
+    if (f < z.from || f > z.to) return null;
     const ease = Math.max(1, Math.min(E().ease_s * FPS, (z.to - z.from) / 2));
     const t = smoothstep(Math.min((f - z.from) / ease, (z.to - f) / ease));
-    let [cx, cy, w] = z.box;
-    if (centre) [cx, cy] = centre;
-    [cx, cy, w] = fitBox(cx, cy, w);
-    const vw = W + (w - W) * t, vh = (vw * H) / W;
-    const x = W / 2 + (cx - W / 2) * t - vw / 2, y = H / 2 + (cy - H / 2) * t - vh / 2;
-    return [Math.min(Math.max(x, 0), W - vw), Math.min(Math.max(y, 0), H - vh), vw, vh];
+    const [cx, cy, r] = fitLens(...(centre || z.at), z.r);
+    return t > 0 ? [cx, cy, r * t, z.mag] : null;
   }
-  function viewAt(f) {
+  function lensesAt(f) {
     const d = st.detail;
-    if (!d) return [0, 0, W, H];
-    for (let i = 0; i < d.zooms.length; i++) {
-      const z = d.zooms[i];
-      if (z.from <= f && f <= z.to) return zoomBox(z, f, st.centres[i] && st.centres[i][f]);
-    }
-    return [0, 0, W, H];
+    if (!d || st.mode === 'lens') return [];  // placing a magnifier: the plain picture, with outlines
+    return d.lenses.map((z, i) => lensAt(z, f, st.centres[i] && st.centres[i][f])).filter(Boolean);
   }
-  function applyView() {
-    // in Zoom mode the whole frame shows, so boxes are drawn on it
-    const box = st.mode === 'zoom' ? [0, 0, W, H] : viewAt(st.cur);
-    const k = W / box[2];
-    viewEl.style.transform = k > 1.001 ? `scale(${k}) translate(${(-box[0] / W) * 100}%, ${(-box[1] / H) * 100}%)` : '';
-    zoomChip.hidden = !(k > 1.001);
-    zoomChip.textContent = `zoom ${k.toFixed(1)}×`;
+  function drawLensPicture() {
+    const g = lensCv.getContext('2d');
+    g.clearRect(0, 0, W, H);
+    const open = lensesAt(st.cur);
+    if (!open.length) return;
+    const src = !video.hidden && video.readyState >= 2 ? video : img;
+    const sw = src.videoWidth || src.naturalWidth;
+    if (!sw) return;
+    const k = sw / W;  // the preview video is smaller than the real one
+    for (const [cx, cy, r, m] of open) {
+      g.save();
+      g.beginPath();
+      g.arc(cx, cy, r, 0, 2 * Math.PI);
+      g.clip();
+      g.drawImage(src, (cx - r / m) * k, (cy - r / m) * k, ((2 * r) / m) * k, ((2 * r) / m) * k, cx - r, cy - r, 2 * r, 2 * r);
+      g.restore();
+    }
   }
   function drawChips() {
     const d = st.detail;
@@ -517,15 +521,15 @@ export async function viewClips(view, matchId, match, team, params, ui) {
   function takeMarks(r) {
     const d = st.detail;
     d.slots = r.slots;
-    if (r.chains) d.chains = r.chains;  // null: only ranges / pauses / zooms changed
+    if (r.chains) d.chains = r.chains;  // null: only ranges / pauses / magnifiers changed
     if (r.pauses) d.pauses = r.pauses;
-    if (r.zooms) d.zooms = r.zooms;
+    if (r.lenses) d.lenses = r.lenses;
     computeCentres();
     const c = all().find((q) => q.id === st.clip.id);
     for (const x of [st.clip, c]) {
       if (!x) continue;
       x.n_marks = d.slots.length;
-      x.n_effects = d.pauses.length + d.zooms.length + d.slots.filter((sl) => sl.from != null).length;
+      x.n_effects = d.pauses.length + d.lenses.length + d.slots.filter((sl) => sl.from != null).length;
       x.pause_s = d.pauses.filter((p) => p.at >= x.export.in && p.at <= x.export.out).reduce((a, p) => a + p.s, 0);
     }
     drawList();
@@ -554,18 +558,18 @@ export async function viewClips(view, matchId, match, team, params, ui) {
     if (edge === 'from') { na = f; if (nb <= na) nb = Math.min(c.end, na + Math.round(3 * FPS)); }
     else { nb = f; if (nb <= na) na = Math.max(c.start, nb - Math.round(3 * FPS)); }
     if (r.type === 'slot') saveEffects({ slots: d.slots.map((sl, i) => (i === r.i ? { ...sl, from: na, to: nb } : sl)) });
-    else saveEffects({ zooms: d.zooms.map((z, i) => (i === r.i ? { ...z, from: na, to: nb } : z)) });
+    else saveEffects({ lenses: d.lenses.map((z, i) => (i === r.i ? { ...z, from: na, to: nb } : z)) });
   }
   function deleteSel() {
     const r = st.sel;
     if (!r || !st.detail) return;
     const d = st.detail;
     if (r.type === 'slot') {
-      // zooms that followed this mark stop following; later marks move up one
-      const zooms = d.zooms.map((z) => ({ ...z, follow: z.follow == null || z.follow === r.i ? null : z.follow > r.i ? z.follow - 1 : z.follow }));
-      saveEffects({ slots: d.slots.filter((_, i) => i !== r.i), zooms }, null);
+      // magnifiers that followed this mark stop following; later marks move up one
+      const lenses = d.lenses.map((z) => ({ ...z, follow: z.follow == null || z.follow === r.i ? null : z.follow > r.i ? z.follow - 1 : z.follow }));
+      saveEffects({ slots: d.slots.filter((_, i) => i !== r.i), lenses }, null);
     } else if (r.type === 'pause') saveEffects({ pauses: d.pauses.filter((_, i) => i !== r.i) }, null);
-    else saveEffects({ zooms: d.zooms.filter((_, i) => i !== r.i) }, null);
+    else saveEffects({ lenses: d.lenses.filter((_, i) => i !== r.i) }, null);
   }
 
   // ---------- effects: the selected one ----------
@@ -589,14 +593,15 @@ export async function viewClips(view, matchId, match, team, params, ui) {
         kids.push(btn('Whole clip', 'Draw this mark for the whole clip again',
           () => saveEffects({ slots: d.slots.map((sl, i) => (i === r.i ? { line: sl.line, anchors: sl.anchors } : sl)) })));
       }
-      if (r.type === 'zoom') {
-        const fol = h('select', { class: 'mini-select', 'aria-label': 'Zoom follows',
-          onchange: () => saveEffects({ zooms: d.zooms.map((z, i) => (i === r.i ? { ...z, follow: fol.value === '' ? null : +fol.value } : z)) }) },
-        h('option', { value: '' }, 'Fixed box'),
-        ...d.slots.map((sl, i) => h('option', { value: i, selected: e.follow === i || null }, `Follow ${LINE_NAME[sl.line].toLowerCase()} · ${slotName(i)}`)));
-        const k = W / e.box[2];
-        kids.push(fol, btn('Re-draw box', 'Drag a new box on the video for this zoom (z)', () => setMode('zoom')));
-        if (k > SOFT_ZOOM) kids.push(h('span', { class: 'note', style: 'color:#E8A33A' }, `${k.toFixed(1)}×: past about ${SOFT_ZOOM}× it looks soft`));
+      if (r.type === 'lens') {
+        const setLens = (ch) => saveEffects({ lenses: d.lenses.map((z, i) => (i === r.i ? { ...z, ...ch } : z)) });
+        const mag = h('select', { class: 'mini-select', 'aria-label': 'Magnification', onchange: () => setLens({ mag: +mag.value }) },
+          ...MAGS.map((m) => h('option', { value: m, selected: Math.abs(e.mag - m) < 0.01 || null }, `${m}×`)));
+        const fol = h('select', { class: 'mini-select', 'aria-label': 'Magnifier follows',
+          onchange: () => setLens({ follow: fol.value === '' ? null : +fol.value }) },
+        h('option', { value: '' }, 'Stays put'),
+        ...d.slots.map((sl, i) => h('option', { value: i, selected: e.follow === i || null }, `Follows ${LINE_NAME[sl.line].toLowerCase()} · ${slotName(i)}`)));
+        kids.push(mag, fol, btn('Move / resize', 'Click or drag on the video to move this magnifier (z)', () => setMode('lens')));
       }
     }
     kids.push(h('div', { class: 'spacer' }), btn('Delete', 'Remove this effect (Delete)', () => deleteSel(), 'danger'));
@@ -658,7 +663,7 @@ export async function viewClips(view, matchId, match, team, params, ui) {
     if (!rows.length) {
       g.fillStyle = '#5A6068';
       g.font = '400 11px Inter Tight, sans-serif';
-      g.fillText('No marks or effects yet: Lines / Highlight to draw, Pause here (f), Zoom (z)', x0, RULER_H + 14);
+      g.fillText('No marks or effects yet: Lines / Highlight to draw, Pause here (f), Magnifier (z)', x0, RULER_H + 14);
     }
     rows.forEach((r, k) => {
       const y = RULER_H + k * ROW_H;
@@ -689,7 +694,7 @@ export async function viewClips(view, matchId, match, team, params, ui) {
         g.fillRect(X(a) - 1, y + 2, 3, ROW_H - 4);
         g.fillRect(X(b) - 2, y + 2, 3, ROW_H - 4);
       }
-      if (r.type === 'zoom') {  // the ease in / out
+      if (r.type === 'lens') {  // opening / closing
         const e = Math.min(E().ease_s * FPS, (b - a) / 2);
         g.fillStyle = 'rgba(11,13,16,0.45)';
         g.fillRect(X(a), y + 4, X(a + e) - X(a), ROW_H - 8);
@@ -764,7 +769,7 @@ export async function viewClips(view, matchId, match, team, params, ui) {
       e.to = nb;
     }
     ldrag.moved = true;
-    if (ldrag.r.type === 'zoom') computeCentres();
+    if (ldrag.r.type === 'lens') computeCentres();
     seek(ldrag.kind === 'to' ? e.to : ldrag.kind === 'at' ? e.at : e.from);
   });
   const endDrag = () => {
@@ -774,7 +779,7 @@ export async function viewClips(view, matchId, match, team, params, ui) {
     const d = st.detail;
     if (dr.r.type === 'slot') saveEffects({ slots: d.slots });
     else if (dr.r.type === 'pause') saveEffects({ pauses: d.pauses }, null);
-    else saveEffects({ zooms: d.zooms });
+    else saveEffects({ lenses: d.lenses });
   };
   fxc.addEventListener('pointerup', endDrag);
   fxc.addEventListener('pointercancel', endDrag);
@@ -827,6 +832,46 @@ export async function viewClips(view, matchId, match, team, params, ui) {
     const d = st.detail;
     if (!d || !st.clip) return;
     const f = st.cur;
+    const marks = svg('g', {});
+    overlay.append(marks);
+    drawMarks(marks, d, f);
+    const open = lensesAt(f);
+    if (open.length) {  // the marks under a lens are shown bigger in it, as the export does
+      const defs = svg('defs', {});
+      const mask = svg('mask', { id: 'lens-mask' });
+      mask.append(svg('rect', { x: 0, y: 0, width: W, height: H, fill: 'white' }));
+      open.forEach(([cx, cy, r, m], i) => {
+        mask.append(svg('circle', { cx, cy, r, fill: 'black' }));
+        const cp = svg('clipPath', { id: `lens-clip-${i}` });
+        cp.append(svg('circle', { cx, cy, r }));
+        defs.append(cp);
+        const inner = svg('g', { 'clip-path': `url(#lens-clip-${i})` });
+        const big = marks.cloneNode(true);
+        big.setAttribute('transform', `translate(${cx} ${cy}) scale(${m}) translate(${-cx} ${-cy})`);
+        inner.append(big);
+        overlay.append(inner,
+          svg('circle', { cx, cy, r: r + 2, fill: 'none', stroke: '#141414', 'stroke-width': 5 }),
+          svg('circle', { cx, cy, r, fill: 'none', stroke: '#FFFFFF', 'stroke-width': 3 }));
+      });
+      defs.append(mask);
+      overlay.prepend(defs);
+      marks.setAttribute('mask', 'url(#lens-mask)');
+    }
+    if (st.mode === 'lens') {
+      d.lenses.forEach((z, i) => {  // each magnifier's circle (where it is on this frame, when it follows a player)
+        const c = st.centres[i] && st.centres[i][Math.min(Math.max(f, z.from), z.to)];
+        const [cx, cy, r] = fitLens(...(c || z.at), z.r);
+        const sel = sameSel({ type: 'lens', i }), live = f >= z.from && f <= z.to;
+        overlay.append(svg('circle', { cx, cy, r, fill: 'none', stroke: FX_COL.lens, 'stroke-width': sel ? 3 : 2,
+          'stroke-dasharray': live ? null : '8 6', opacity: sel || live ? 1 : 0.5 }));
+      });
+      if (st.ldrag) {
+        const [cx, cy, r] = st.ldrag.lens;
+        overlay.append(svg('circle', { cx, cy, r, fill: 'rgba(63,193,201,0.12)', stroke: '#FFFFFF', 'stroke-width': 2, 'stroke-dasharray': '6 4' }));
+      }
+    }
+  }
+  function drawMarks(overlay, d, f) {
     if (st.mode !== 'watch') {
       for (const [tid, x1, y1, x2, y2] of d.rows[f] || []) {
         overlay.append(svg('rect', { x: x1, y: y1, width: x2 - x1, height: y2 - y1, class: 'ov-box' }));
@@ -861,21 +906,6 @@ export async function viewClips(view, matchId, match, team, params, ui) {
       pts.sort((a, b) => a[0] - b[0]);
       overlay.append(svg('polyline', { points: pts.map(([, x, y]) => `${x},${y}`).join(' '), fill: 'none', stroke: col, 'stroke-width': 4, 'stroke-linejoin': 'round', opacity: 0.9 * op }));
     }
-    if (st.mode === 'zoom') {
-      d.zooms.forEach((z, i) => {  // each zoom's box (where it is on this frame, when it follows a player)
-        const c = st.centres[i] && st.centres[i][Math.min(Math.max(f, z.from), z.to)];
-        const [cx, cy, w] = fitBox(c ? c[0] : z.box[0], c ? c[1] : z.box[1], z.box[2]);
-        const hh = (w * H) / W, sel = sameSel({ type: 'zoom', i });
-        const live = f >= z.from && f <= z.to;
-        overlay.append(svg('rect', { x: cx - w / 2, y: cy - hh / 2, width: w, height: hh, fill: 'none', stroke: FX_COL.zoom,
-          'stroke-width': sel ? 3 : 2, 'stroke-dasharray': live ? null : '8 6', opacity: sel || live ? 1 : 0.5 }));
-      });
-      if (st.zdrag) {
-        const [cx, cy, w] = st.zdrag.box;
-        const hh = (w * H) / W;
-        overlay.append(svg('rect', { x: cx - w / 2, y: cy - hh / 2, width: w, height: hh, fill: 'rgba(63,193,201,0.12)', stroke: '#FFFFFF', 'stroke-width': 2, 'stroke-dasharray': '6 4' }));
-      }
-    }
   }
   function hitTest(x, y) {
     const rows = (st.detail && st.detail.rows[st.cur]) || [];
@@ -892,54 +922,47 @@ export async function viewClips(view, matchId, match, team, params, ui) {
     const r = overlay.getBoundingClientRect();
     return [((ev.clientX - r.left) / r.width) * W, ((ev.clientY - r.top) / r.height) * H];
   };
-  function dragBox(a, b) {
-    // a 16:9 box from corner a to b (as wide as the drag, or as tall if that is bigger)
-    const w = Math.max(Math.abs(b[0] - a[0]), (Math.abs(b[1] - a[1]) * W) / H);
-    const hh = (w * H) / W;
-    const cx = a[0] + (Math.sign(b[0] - a[0]) || 1) * (w / 2), cy = a[1] + (Math.sign(b[1] - a[1]) || 1) * (hh / 2);
-    return fitBox(cx, cy, w);
-  }
   overlay.addEventListener('pointerdown', (ev) => {
-    if (st.mode !== 'zoom' || !st.detail) return;
+    if (st.mode !== 'lens' || !st.detail) return;
     const p = toVideo(ev);
-    st.zdrag = { a: p, box: fitBox(p[0], p[1], 1) };
+    st.ldrag = { a: p, lens: fitLens(p[0], p[1], LENS_R), moved: false };
     overlay.setPointerCapture(ev.pointerId);
+    drawOverlay();
   });
   overlay.addEventListener('pointermove', (ev) => {
-    if (!st.zdrag) return;
-    st.zdrag.box = dragBox(st.zdrag.a, toVideo(ev));
-    st.zdrag.moved = true;
+    if (!st.ldrag) return;
+    const p = toVideo(ev), a = st.ldrag.a;
+    const r = Math.hypot(p[0] - a[0], p[1] - a[1]);
+    if (r > 20) { st.ldrag.lens = fitLens(a[0], a[1], r); st.ldrag.moved = true; }
     drawOverlay();
   });
   overlay.addEventListener('pointerup', () => {
-    const zd = st.zdrag;
-    st.zdrag = null;
-    if (!zd) return;
-    st.swallowClick = true;  // the click that ends the drag isn't a tap on the video
-    if (!zd.moved || zd.box[2] < 60) { msg.textContent = 'Drag a box round the part of the picture to zoom into'; drawOverlay(); return; }
+    const ld = st.ldrag;
+    st.ldrag = null;
+    if (!ld) return;
+    st.swallowClick = true;  // the click that ends this isn't a tap on the video
     const d = st.detail, c = st.clip, ex = c.export;
-    const box = zd.box.map((v) => Math.round(v * 10) / 10);
-    const k = W / box[2];
-    const note = k > SOFT_ZOOM ? ` That's ${k.toFixed(1)}×: past about ${SOFT_ZOOM}× the picture looks soft.` : '';
-    if (st.sel && st.sel.type === 'zoom' && d.zooms[st.sel.i]) {  // re-draw the selected zoom's box
+    const [cx, cy, r] = ld.lens.map((v) => Math.round(v * 10) / 10);
+    if (st.sel && st.sel.type === 'lens' && d.lenses[st.sel.i]) {  // move / resize the selected one
       const i = st.sel.i;
-      msg.textContent = 'Zoom box changed.' + note;
-      saveEffects({ zooms: d.zooms.map((z, j) => (j === i ? { ...z, box } : z)) });
+      msg.textContent = 'Magnifier moved.';
+      saveEffects({ lenses: d.lenses.map((z, j) => (j === i ? { ...z, at: [cx, cy], r: ld.moved ? r : z.r } : z)) });
     } else {
-      let a = st.cur, b = Math.min(ex.out, st.cur + Math.round(3 * FPS));
-      if (b - a < FPS) { a = Math.max(ex.in, b - Math.round(3 * FPS)); }
-      const zooms = [...d.zooms, { from: a, to: b, box, follow: null }];
-      msg.textContent = `Zoom added: ${((b - a) / FPS).toFixed(1)} s from here. Drag its bar on the timeline to change when.` + note;
-      saveEffects({ zooms }, null).then(() => {
-        const i = st.detail ? st.detail.zooms.findIndex((z) => z.from === a && z.to === b) : -1;
-        if (i >= 0) { st.sel = { type: 'zoom', i }; draw(); }
+      // fully open on this frame (it opens over ease_s just before), on for 3 s
+      let a = Math.max(ex.in, st.cur - Math.round(E().ease_s * FPS)), b = Math.min(ex.out, a + Math.round(3 * FPS));
+      if (b - a < FPS) a = Math.max(ex.in, b - Math.round(3 * FPS));
+      const lenses = [...d.lenses, { from: a, to: b, at: [cx, cy], r, mag: 2, follow: null }];
+      msg.textContent = `Magnifier added (2×): ${((b - a) / FPS).toFixed(1)} s from here. Drag its bar on the timeline to change when; set how big it magnifies below.`;
+      saveEffects({ lenses }, null).then(() => {
+        const i = st.detail ? st.detail.lenses.findIndex((z) => z.from === a && z.to === b && z.at[0] === cx) : -1;
+        if (i >= 0) { st.sel = { type: 'lens', i }; draw(); }
       });
     }
     setMode('watch');
   });
   overlay.addEventListener('click', (ev) => {
     if (st.swallowClick) { st.swallowClick = false; return; }
-    if (st.mode === 'zoom') return;
+    if (st.mode === 'lens') return;
     if (st.mode === 'watch' || !st.detail) { togglePlay(); return; }
     const r = overlay.getBoundingClientRect();
     const x = ((ev.clientX - r.left) / r.width) * W, y = ((ev.clientY - r.top) / r.height) * H;
@@ -973,10 +996,10 @@ export async function viewClips(view, matchId, match, team, params, ui) {
       m: async () => { const i = idx(); await setExport(st.clip.id, { keep: false }); gotoIndex(i + 1); },
       n: () => gotoIndex(idx() + 1), p: () => gotoIndex(idx() - 1),
       w: () => setMode('watch'), l: () => setMode('line'), h: () => setMode('highlight'),
-      f: () => addPause(), z: () => setMode(st.mode === 'zoom' ? 'watch' : 'zoom'),
+      f: () => addPause(), z: () => setMode(st.mode === 'lens' ? 'watch' : 'lens'),
       '{': () => setSelEdge('from'), '}': () => setSelEdge('to'),
       Delete: () => deleteSel(), Backspace: () => deleteSel(),
-      Escape: () => { st.sel = null; st.zdrag = null; if (st.mode !== 'watch') setMode('watch'); else draw(); },
+      Escape: () => { st.sel = null; st.ldrag = null; if (st.mode !== 'watch') setMode('watch'); else draw(); },
     };
     if (acts[k]) { ev.preventDefault(); acts[k](); }
   }

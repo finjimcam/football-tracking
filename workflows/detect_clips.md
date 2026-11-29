@@ -139,12 +139,12 @@ under headings, and exports the ones you keep as a zip of MP4s.
   the clips kept and dropped in the panel, is the way to improve them (issue
   #7).
 
-## Effects: pauses, part-clip marks, zoom (issue #66)
+## Effects: pauses, part-clip marks, magnifier (issue #66)
 
 Each clip's lines and highlights can be shown for part of the clip only, and
-the clip can pause and zoom. All of it is on the **effects timeline** under the
-video (like the Tracking tab's lanes): the clip and its trim on top, then one
-lane per mark, pause and zoom.
+the clip can pause and show a magnifying glass. All of it is on the **effects
+timeline** under the video (like the Tracking tab's lanes): the clip and its
+trim on top, then one lane per mark, pause and magnifier.
 
 - **Select** an effect by clicking its lane. Drag a bar's ends to change when it
   is on, or drag the whole bar to move it. `{` / `}` set the selected effect's
@@ -152,14 +152,15 @@ lane per mark, pause and zoom.
 - **Pause:** `f` (or Pause here) holds the current frame for 3 s; change the
   length in the bar that appears. Marks that start on a paused frame appear
   0.5 s into the hold, so you can stop, then show a line.
-- **Zoom:** `z`, then drag a box on the video. It zooms in from this frame for
-  3 s, easing in and out over 0.5 s. "Follow" re-centres it on a marked player
-  every frame. Past about 2.5x the picture looks soft (the panel says so).
-- The preview plays pauses and zooms as the export will; the export draws the
-  marks after zooming so they stay sharp. `clips.csv` counts the pause time in
-  `seconds` and has `pauses` and `zooms` columns.
+- **Magnifier:** `z`, then click a spot (or drag out from it to set the size).
+  A circle shows what is under it 2x bigger (1.5-4x in the bar below) for 3 s,
+  opening and closing over 0.5 s; the rest of the picture stays as it is. It can
+  follow a marked player. Marks under it are magnified with the picture.
+- The preview plays pauses and magnifiers as the export will. `clips.csv`
+  counts the pause time in `seconds` and has `pauses` and `magnifiers` columns.
 - Saved beside the marks in `config/<id>_clips_marks.json` (format in
-  `tools/clip_marks.py`); files from before load unchanged.
+  `tools/clip_marks.py`); files from before load unchanged, and the first
+  version's full-frame zooms load as magnifiers over the same spot.
 
 ## Files
 
