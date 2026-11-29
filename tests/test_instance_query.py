@@ -50,6 +50,10 @@ def ids(q):
     ("Player:*Kane", []),                            # only a trailing * is a wildcard
     ("Player:10*", ["c"]),
     ("free-kick", []),                               # a dash inside a word isn't NOT
+    ("(code:Pass OR code:Ball*) -Outcome:*", ["d"]),   # NOT right after a bracket
+    ("code:Shot&&Outcome:Success", ["c"]),             # operators need no spaces
+    ("code:Shot||code:Pass", list("abce")),
+    ('Outcome:"*"', []),                               # quoted: a literal *, not "any"
 ])
 def test_queries(q, want):
     assert ids(q) == want
@@ -73,10 +77,13 @@ def test_unknown_fields_are_reported():
     assert search(INST, "team:x")[1] == []           # case-insensitive
 
 
-@pytest.mark.parametrize("text", ["Pass", "Man City", 'He said "hi"', "AND", "-1", "a:b", "x\\y", "(x)"])
+@pytest.mark.parametrize("text", ["Pass", "Man City", 'He said "hi"', "AND", "-1", "a:b", "x\\y", "(x)",
+                                  "Goal*", "*", "R&D", "a|b", "Wow!"])
 def test_quote_round_trips(text):
     node = parse("code:" + quote(text))
-    assert node == ("term", "code", text)
+    assert node[:3] == ("term", "code", text)
+    inst = [{"id": "x", "code": text, "labels": {}}, {"id": "y", "code": text + "zz", "labels": {}}]
+    assert [i["id"] for i in search(inst, "code:" + quote(text))[0]] == ["x"]
 
 
 def test_matrix_counts_and_hits():

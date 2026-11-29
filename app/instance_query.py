@@ -27,7 +27,7 @@ class QueryError(ValueError):
 
 
 _OPS = {"AND": "AND", "OR": "OR", "NOT": "NOT", "&&": "AND", "&": "AND", "||": "OR", "|": "OR", "!": "NOT"}
-_STOP = set(" \t\r\n()\"")
+_STOP = set(" \t\r\n()\"&|")    # a word or value ends at these (so a&&b is three tokens)
 
 
 def _quoted(q, i):
@@ -66,7 +66,7 @@ def tokenize(q):
             toks.append(("op", _OPS[c]))
             i += 1
             continue
-        if c == "-" and i + 1 < n and not q[i + 1].isspace() and (not toks or toks[-1][0] in ("(", "op", "term")):
+        if c == "-" and i + 1 < n and not q[i + 1].isspace():
             toks.append(("op", "NOT"))
             i += 1
             continue
@@ -75,39 +75,41 @@ def tokenize(q):
             if i < n and q[i] == ":":          # "Pass type":Short
                 field = text
                 i += 1
-                value, i = _value(q, i)
-                toks.append(("term", field, value))
+                value, lit, i = _value(q, i)
+                toks.append(("term", field, value, lit))
             else:
-                toks.append(("term", None, text))
+                toks.append(("term", None, text, True))
             continue
         j = i
         while j < n and q[j] not in _STOP and q[j] != ":":
             j += 1
         word = q[i:j]
         if j < n and q[j] == ":":
-            value, j = _value(q, j + 1)
-            toks.append(("term", word, value))
+            value, lit, j = _value(q, j + 1)
+            toks.append(("term", word, value, lit))
         elif word.upper() in _OPS:
             toks.append(("op", _OPS[word.upper()]))
         else:
-            toks.append(("term", None, word))
+            toks.append(("term", None, word, False))
         i = j
     return toks
 
 
 def _value(q, i):
+    """(value, literal, next index): a "quoted" value is literal (no * wildcard)."""
     if i < len(q) and q[i] == '"':
-        return _quoted(q, i)
+        text, j = _quoted(q, i)
+        return text, True, j
     j = i
     while j < len(q) and q[j] not in _STOP:
         j += 1
     if j == i:
         raise QueryError(f"Nothing after '{q[:i]}' – write field:value")
-    return q[i:j], j
+    return q[i:j], False, j
 
 
 def parse(q):
-    """Query text -> tree of ("or"|"and", a, b), ("not", a), ("term", field, value).
+    """Query text -> tree of ("or"|"and", a, b), ("not", a), ("term", field, value, literal).
     An empty query is None (matches everything)."""
     toks = tokenize(q)
     if not toks:
@@ -166,10 +168,12 @@ def parse(q):
     return node
 
 
-def _match_value(want, have):
+def _match_value(want, have, literal=False):
     if have is None:
         return False
     w, h = want.casefold(), str(have).casefold()
+    if literal:
+        return h == w
     if w == "*":
         return True
     if w.endswith("*"):
@@ -191,15 +195,15 @@ def evaluate(node, inst):
         return evaluate(node[1], inst) or evaluate(node[2], inst)
     if kind == "not":
         return not evaluate(node[1], inst)
-    _, field, value = node
+    _, field, value, literal = node
     if field is None:
         v = value.casefold()
         texts = [inst.get("code") or ""] + [str(x) for x in (inst.get("labels") or {}).values()]
         return any(v in t.casefold() for t in texts)
     f = field.casefold()
     if f == "code":
-        return _match_value(value, inst.get("code"))
-    return _match_value(value, _labels_ci(inst).get(f))
+        return _match_value(value, inst.get("code"), literal)
+    return _match_value(value, _labels_ci(inst).get(f), literal)
 
 
 def fields(node):
@@ -285,6 +289,6 @@ def matrix(instances, q=None, group_labels=None, code_order=None):
 def quote(text):
     """A value written so parse() reads it back as one term."""
     s = str(text)
-    if s and all(c not in _STOP and c != ":" for c in s) and s.upper() not in _OPS and not s.startswith("-"):
+    if s and all(c not in _STOP and c not in ":*!" for c in s) and s.upper() not in _OPS and not s.startswith("-"):
         return s
     return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'

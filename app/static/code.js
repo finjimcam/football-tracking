@@ -22,7 +22,7 @@ const QUERY_HELP = 'code:Shot AND Outcome:Success · (code:Pass OR code:Cross) N
 // a value written so the query parser reads it back as one term (app/instance_query.quote)
 function quoteTerm(v) {
   const s = String(v);
-  if (s && !/[\s()":]/.test(s) && !/^(and|or|not)$/i.test(s) && !/^[-&|!]/.test(s)) return s;
+  if (s && !/[\s()":&|*!]/.test(s) && !/^(and|or|not)$/i.test(s) && !s.startsWith('-')) return s;
   return '"' + s.replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"';
 }
 
@@ -126,6 +126,7 @@ export async function viewCode(view, parts, params, ui) {
     fillTplSel(st.tpl.name);
     st.editing = false;
     renderPad();
+    refreshSearch();  // matrix columns follow the template
   }
 
   // ---------- code window ----------
@@ -264,6 +265,7 @@ export async function viewCode(view, parts, params, ui) {
         fillTplSel(saved.name);
         st.editing = false;
         renderPad();
+        refreshSearch();
         toast(`Saved template "${saved.name}" to config/code_windows/`);
       } catch (e) { err.textContent = e.message; }
     }
@@ -442,7 +444,7 @@ export async function viewCode(view, parts, params, ui) {
   // add (Shift: OR onto the current query) or replace
   function pick(term, e) {
     const cur = st.q.trim();
-    setQuery(e && e.shiftKey && cur && cur !== term ? `(${cur}) OR (${term})` : term);
+    setQuery(e && e.shiftKey && cur && term && cur !== term ? `(${cur}) OR (${term})` : term);
   }
 
   async function refreshSearch() {
