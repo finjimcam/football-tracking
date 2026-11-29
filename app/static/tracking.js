@@ -1,4 +1,6 @@
-// Tracking tab (issue #42): every player labelled on the video and on a
+import { editHref, editModes } from './edit.js';
+
+// Edit tab, Tracking mode (issue #42): every player labelled on the video and on a
 // top-down pitch, a lane per player showing where tracking holds, the problems
 // worth checking, and hand fixes (swap, assign, draw a box, split, delete, not
 // a player). Fixes are saved server-side to config/<id>_track_edits.json and
@@ -38,21 +40,8 @@ function lum(hex) {
 
 export async function viewTracking(view, parts, params, ui) {
   const { h, api, toast, renderTabs, setCrumb, pill, onLeave } = ui;
-  renderTabs('tracking');
   const matchId = parts[1];
-
-  if (!matchId) {
-    setCrumb(null);
-    const data = await api('/matches');
-    const ok = data.matches.filter((m) => m.pipeline === 'broadcast');
-    view.replaceChildren(h('section', { class: 'panel' },
-      h('div', { class: 'panel-head' }, h('h1', {}, 'Tracking'), h('span', { class: 'muted' }, 'Pick a match')),
-      ok.length ? h('div', {}, ok.map((m) => h('a', { class: 'match-row', href: '#/tracking/' + encodeURIComponent(m.match_id) },
-        h('div', { class: 'match-title' }, `${m.team_a_name} v ${m.team_b_name}`),
-        m.artifacts.player_map.exists ? pill('ready', 'ready') : pill('blocked', 'needs tracking'))))
-        : h('div', { class: 'empty' }, 'No broadcast matches yet. Run a match through "Track identities" first.')));
-    return;
-  }
+  const team = params.get('team') === 'team_b' ? 'team_b' : 'team_a';
 
   const mid = encodeURIComponent(matchId);
   let match;
@@ -164,8 +153,18 @@ export async function viewTracking(view, parts, params, ui) {
   h('span', {}, h('i', { style: `background:${PROB_COL.swap};transform:rotate(45deg);width:8px` }), 'Possible swap'),
   h('span', {}, h('i', { style: `background:${PROB_COL.lost};transform:rotate(45deg);width:8px` }), 'Long loss'));
 
+  // "Back to clip / phase" when you came here from Clips or Phases (?back=clips:<id> | phases:<start>)
+  const [backKind, backId] = (params.get('back') || '').split(/:(.*)/s);
+  const backBtn = backKind === 'clips' && backId
+    ? h('a', { class: 'btn small primary', href: editHref(matchId, { view: 'clips', team, clip: backId }) }, '← Back to clip')
+    : backKind === 'phases' && backId
+      ? h('a', { class: 'btn small primary', href: editHref(matchId, { view: 'phases', team, phase: backId }) }, '← Back to phase')
+      : null;
   const left = h('div', { class: 'col-main' },
     h('section', { class: 'panel' },
+      h('div', { class: 'panel-head' }, h('h1', { style: 'margin:0;font-size:14px' }, 'Tracking'),
+        h('span', { class: 'muted', style: 'font-size:12px' }, 'fixes here show in Clips and Phases straight away'),
+        h('div', { class: 'spacer' }), backBtn, editModes(h, matchId, team, 'tracking')),
       h('div', { class: 'panel-body', style: 'display:flex;flex-direction:column;gap:10px' }, stage, banner, transport, msg)),
     h('section', { class: 'panel' },
       h('div', { class: 'panel-head' }, h('h2', {}, 'Tracks'), winLabel, h('div', { class: 'spacer' }), winSel),
@@ -216,7 +215,7 @@ export async function viewTracking(view, parts, params, ui) {
   const editPanel = h('section', { class: 'panel' },
     h('div', { class: 'panel-head' }, h('h2', {}, 'Your fixes'), editCount), staleNote, editList,
     h('div', { class: 'muted', style: 'padding:10px 14px;font-size:11px;line-height:1.5' },
-      `Saved to config/${sum.edits_file}, beside the tracking (never over it). The Lines tab uses them straight away; `,
+      `Saved to config/${sum.edits_file}, beside the tracking (never over it). Clips and Phases use them straight away; `,
       'possession, positions and physical show as "re-run" on the ', h('a', { href: '#/match/' + mid }, 'match page'), '.'));
   const keysHelp = h('details', { class: 'panel', style: 'padding:10px 14px' }, h('summary', {}, 'Keys'),
     h('dl', { class: 'kv', style: 'margin-top:8px' }, KEYS_HELP.flatMap(([k, v]) => [h('dt', {}, k), h('dd', {}, v)])));

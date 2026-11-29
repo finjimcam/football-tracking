@@ -98,11 +98,11 @@ tool scripts:
 | Generate a positional heatmap | [workflows/generate_heatmap.md](workflows/generate_heatmap.md) | `tools/generate_heatmap.py` |
 | Full match report from a match video (Veo-style clips, manual roster) | [workflows/generate_match_report.md](workflows/generate_match_report.md) + [workflows/curate_and_identify_players.md](workflows/curate_and_identify_players.md) | `tools/ingest_video.py` → … → `tools/build_report.py` |
 | **Broadcast/tactical-cam half: persistent identities for all 22, verification vs Opta, phase clips** | [workflows/track_identities.md](workflows/track_identities.md) | `tools/detect_frames.py`, `tools/calibrate_auto.py`, `tools/track_identities.py`, `tools/track_ball.py`, `tools/compute_possession.py`, `tools/verify_tracking.py`, `tools/compare_reference_stats.py`, `tools/render_tracking_video.py`, `tools/cut_phase_clips.py` |
-| Clips of set pieces, shots & key chances, passes into the final third (Lines tab → Clips), any match | [workflows/detect_clips.md](workflows/detect_clips.md) | `tools/detect_clips.py`, `tools/export_clips.py` |
+| Clips of set pieces, shots & key chances, passes into the final third (Edit tab → Clips), any match | [workflows/detect_clips.md](workflows/detect_clips.md) | `tools/detect_clips.py`, `tools/export_clips.py` |
 
 **Web front end (Stopframe):** `tools/serve_app.py` serves a browser UI
 (`app/`) that runs the match-report stages as background jobs with logs and
-progress. Its Tracking tab saves hand fixes to `config/<id>_track_edits.json`,
+progress. Its Edit tab (Clips / Phases / Tracking) saves tracking hand fixes to `config/<id>_track_edits.json`,
 which `_common.load_tracks()` applies for every tool (`tools/track_edits.py`).
 See [app/README.md](app/README.md). Long loops in tools print
 `PROGRESS done/total` lines via `_common.Progress` for its progress bars.

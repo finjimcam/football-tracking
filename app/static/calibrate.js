@@ -3,7 +3,7 @@
 // Each box shows the tracker's guess. Fix the wrong ones (click a box, pick the
 // player), then "Accept the rest" turns the remaining guesses into names.
 // Names are identity anchors (config/<id>_identity_anchors.json), the same file
-// the Lines tab's Identify mode writes, so track_identities.py uses them.
+// the Edit tab's Identify mode (Phases) writes, so track_identities.py uses them.
 
 const SVGNS = 'http://www.w3.org/2000/svg';
 const KEYS_HELP = [
@@ -27,7 +27,7 @@ function iou(a, b) {
 
 export async function viewCalibrate(view, parts, params, ui) {
   const { h, api, toast, renderTabs, setCrumb, onLeave } = ui;
-  renderTabs('tracking');
+  renderTabs('edit');
   const matchId = parts[1];
   const mid = encodeURIComponent(matchId || '');
   let match;
@@ -93,7 +93,7 @@ export async function viewCalibrate(view, parts, params, ui) {
         'Re-runs Track identities with your names, then ball, possession, physical, positions and verification, one after another. ',
         'Update guesses only re-tracks (about 4 min), so the next clip\'s guesses use the names you have so far.'),
       runBtn, guessBtn, runInfo,
-      h('a', { href: '#/tracking/' + mid, class: 'btn small' }, 'Back to Tracking')),
+      h('a', { href: '#/edit/' + mid + '?view=tracking', class: 'btn small' }, 'Back to Tracking')),
     keysHelp);
   view.replaceChildren(h('div', { class: 'cols' }, left, right));
 

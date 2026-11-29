@@ -1,24 +1,19 @@
 // Stopframe front end: plain ES module, no build step. Talks to app/server.py.
-import { viewLines } from './lines.js';
+import { viewEdit, editHref, legacyEditHash } from './edit.js';
 import { viewPlayers } from './players.js';
-import { viewLibrary } from './library.js';
-import { viewTracking } from './tracking.js';
+import { viewLibrary, matchDetails } from './library.js';
 import { viewCalibrate } from './calibrate.js';
 import { viewCode } from './code.js';
-const REPO = 'https://github.com/finjimcam/football-tracking/issues/';
 const WORKFLOW = 'https://github.com/finjimcam/football-tracking/blob/master/workflows/';
+// Jobs has no tab: the activity chip in the top bar opens #/jobs, and each match
+// page lists its own jobs. Review / Sorter / Matrix / Present (issues #1, #4, #11, #12)
+// get added inside Code once they are built.
 const TABS = [
   { id: 'matches', name: 'Matches' },
-  { id: 'jobs', name: 'Jobs' },
-  { id: 'lines', name: 'Lines' },
-  { id: 'tracking', name: 'Tracking' },
+  { id: 'edit', name: 'Edit' },
+  { id: 'code', name: 'Code' },
   { id: 'players', name: 'Players' },
   { id: 'library', name: 'Library' },
-  { id: 'code', name: 'Code' },
-  { id: 'review', name: 'Review', issue: 1, blurb: 'Frame-accurate video player with the tagged timeline underneath.' },
-  { id: 'sorter', name: 'Sorter', issue: 4, blurb: 'Every tagged instance in one list: edit, relabel, trim and delete.' },
-  { id: 'matrix', name: 'Matrix', issue: 11, blurb: 'Filter and cross-tabulate instances by code and label.' },
-  { id: 'present', name: 'Present', issue: 12, blurb: 'Playlists and clip reels for team talks.' },
 ];
 const ACTIVE = new Set(['queued', 'waiting', 'running']);
 const TERMINAL = new Set(['done', 'failed', 'cancelled', 'interrupted']);
@@ -380,6 +375,8 @@ async function viewMatch(view, matchId, params) {
   const outputs = h('div', { class: 'panel-body' });
   const jobsList = h('div', { class: 'scroll', style: 'max-height:280px;overflow:auto' });
   const detail = h('div', { class: 'panel-body' });
+  const detailsPanel = h('section', { class: 'panel', 'aria-label': 'Match details' });
+  matchDetails(detailsPanel, matchId, { h, api, toast });  // season, teams, lineups (config/library.json)
   const forms = new Map(); // stage id -> form (persistent while open)
   const formSlots = new Map();
   const rowSlots = new Map();
@@ -400,14 +397,14 @@ async function viewMatch(view, matchId, params) {
         h('div', { class: 'panel-head' }, h('h1', { id: 'h-pipeline' }, 'Pipeline'),
           h('span', { class: 'tag' }, match.pipeline === 'broadcast' ? 'broadcast' : 'match report'),
           match.pipeline === 'broadcast' ? h('div', { class: 'spacer' }) : null,
-          match.pipeline === 'broadcast' ? h('a', { class: 'btn small primary', href: '#/lines/' + encodeURIComponent(match.match_id) }, 'Pick lines') : null,
-          match.pipeline === 'broadcast' ? h('a', { class: 'btn small', href: '#/tracking/' + encodeURIComponent(match.match_id) }, 'Fix tracking') : null,
+          match.pipeline === 'broadcast' ? h('a', { class: 'btn small primary', href: editHref(match.match_id), title: 'Clips, phase lines and tracking fixes' }, 'Edit') : null,
           match.pipeline === 'broadcast' ? h('a', { class: 'btn small', href: '#/players/' + encodeURIComponent(match.match_id) }, 'Players') : null,
           h('span', { class: 'muted mono', style: 'font-size:11px' }, match.match_id)),
         stageList),
       h('section', { class: 'panel', 'aria-labelledby': 'h-out' },
         h('div', { class: 'panel-head' }, h('h2', { id: 'h-out' }, 'Outputs')), outputs)),
     h('div', { class: 'col-side' },
+      detailsPanel,
       h('section', { class: 'panel', 'aria-labelledby': 'h-jobs' },
         h('div', { class: 'panel-head' }, h('h2', { id: 'h-jobs' }, 'Jobs')), jobsList),
       h('section', { class: 'panel', 'aria-label': 'Job detail' }, detail))));
@@ -499,7 +496,7 @@ async function viewMatch(view, matchId, params) {
 }
 
 async function viewJobs(view, jobId) {
-  renderTabs('jobs');
+  renderTabs(null);
   setCrumb(null);
   const list = h('div', { class: 'scroll', style: 'max-height:70vh;overflow:auto' });
   const detail = h('div', { class: 'panel-body' });
@@ -520,15 +517,6 @@ async function viewJobs(view, jobId) {
   detail.replaceChildren(jobId ? jobDetail(jobId, load) : h('div', { class: 'muted' }, 'Select a job to see its log.'));
 }
 
-function viewPlaceholder(view, tab) {
-  renderTabs(tab.id);
-  setCrumb(null);
-  view.replaceChildren(h('div', { class: 'placeholder' },
-    h('h1', {}, `${tab.name} isn't built yet`),
-    h('p', {}, tab.blurb),
-    h('a', { class: 'btn', href: REPO + tab.issue, target: '_blank', rel: 'noopener' }, `Tracked in issue #${tab.issue}`)));
-}
-
 // ---------- router ----------
 async function route() {
   routeToken++;
@@ -541,10 +529,13 @@ async function route() {
   const [path, query] = raw.split('?');
   const parts = path.split('/').filter(Boolean).map(decodeURIComponent);
   const params = new URLSearchParams(query || '');
-  const tab = TABS.find((t) => t.id === parts[0]);
+  // old links: #/lines/… and #/tracking/… are now modes of #/edit/…; Library's match list moved to the match page
+  const moved = legacyEditHash(parts, params)
+    || (parts[0] === 'library' && parts[1] === 'matches' ? (params.get('match') ? '#/match/' + encodeURIComponent(params.get('match')) : '#/matches') : null);
+  if (moved) { history.replaceState(null, '', moved); return route(); }
   if (parts[0] === 'match' && parts[1]) await viewMatch(view, parts[1], params);
-  else if (parts[0] === 'lines') {
-    await viewLines(view, parts, params, {
+  else if (parts[0] === 'edit') {
+    await viewEdit(view, parts, params, {
       h, api, toast, every, renderTabs, setCrumb, pill, onLeave: (fn) => leaveHooks.push(fn),
     });
   }
@@ -555,18 +546,12 @@ async function route() {
       h, api, toast, every, renderTabs, setCrumb, pill, onLeave: (fn) => leaveHooks.push(fn),
     });
   }
-  else if (parts[0] === 'tracking') {
-    await viewTracking(view, parts, params, {
-      h, api, toast, every, renderTabs, setCrumb, pill, onLeave: (fn) => leaveHooks.push(fn),
-    });
-  }
   else if (parts[0] === 'code') {
     await viewCode(view, parts, params, {
       h, api, toast, renderTabs, setCrumb, pill, onLeave: (fn) => leaveHooks.push(fn),
     });
   }
   else if (parts[0] === 'jobs') await viewJobs(view, parts[1]);
-  else if (tab && tab.issue) viewPlaceholder(view, tab);
   else await viewMatches(view);
 }
 
