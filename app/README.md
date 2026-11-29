@@ -202,8 +202,23 @@ job history.
   from `GET /api/matches/{id}/video` with HTTP Range, so the browser can seek
   without downloading the whole file. It needs a codec the browser plays
   (H.264 MP4 does).
-- **Not built yet**: Review (#1), Sorter (#4), Matrix (#11) and Present
-  (#12). They work on Code's tagged instances, so each will appear inside
+  **Search and Matrix** (issue #11): the search box above the instance list
+  takes boolean queries: `code:Shot AND Outcome:Success`,
+  `(code:Pass OR code:Cross) NOT Zone:"Defensive third"`,
+  `Team:"Man City" -Outcome:*` (no Outcome label yet), or a bare word that
+  matches anywhere. `AND`/`OR`/`NOT` (or `&&` `||` `!`, or `-` before a term),
+  brackets, `value*` for a prefix, `group:*` for "has a label"; case doesn't
+  matter, and two terms side by side mean AND. The search filters the list
+  and dims the other instances on the strip. The **Matrix** panel counts
+  instances by code (rows) and label (columns, one block per label group, `—`
+  for "no label"). Click a count, a code or a label to search for it;
+  Shift+click adds it to the current search with OR. While a search is on,
+  cells show `matching/all`. **Play filtered** plays the matching clips back
+  to back in time order (⏮ ⏭ Stop; seeking somewhere else stops it), and
+  **CSV (filtered)** downloads only those. The parser and matrix are
+  `app/instance_query.py`, served by `GET /api/matches/{id}/instances/search`.
+  Saved playlists come with #12.
+- **Not built yet**: Review (#1), Sorter (#4) and Present (#12). They work on Code's tagged instances, so each will appear inside
   Code when it's built. They have no placeholder tabs.
 
 ## Two pipelines

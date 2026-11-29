@@ -41,7 +41,8 @@
     GET  /api/system                      disk space + whether heavy jobs are held
     GET  /api/matches/{match_id}/video    the source video (HTTP Range, for the Code tab)
     GET|PUT|DELETE /api/code/templates[/{name}]   code-window button layouts (issue #3)
-    GET|POST /api/matches/{match_id}/instances     tagged instances (+ /instances.csv)
+    GET|POST /api/matches/{match_id}/instances     tagged instances (+ /instances.csv?q=)
+    GET  /api/matches/{match_id}/instances/search?q=&template=   boolean query + code matrix (issue #11)
     PATCH|DELETE /api/matches/{match_id}/instances/{id}
 
 Everything else under / is the single-page app in app/static/.
@@ -56,6 +57,7 @@ from pydantic import BaseModel, Field
 
 from app import catalog, matches
 from app.coding import CodeStore, CodingError
+from app.instance_query import QueryError, matrix as code_matrix, search as instance_search
 from app.jobs import JobRunner
 from app.clips import Clips, ClipsError
 from app.lines import FrameSource, LinesCache, LinesError
@@ -549,11 +551,44 @@ def create_app(root, runner=None, busy_check=None, warm=False):
         d["match_labels"] = codes.match_labels(match_id, {"team_a": m["team_a_name"], "team_b": m["team_b_name"]})
         return d
 
+    def _search(match_id, q):
+        try:
+            return instance_search(codes.instances(match_id)["instances"], q or "")
+        except QueryError as e:
+            raise HTTPException(400, str(e)) from None
+
     @app.get("/api/matches/{match_id}/instances.csv")
-    def instances_csv(match_id: str):
+    def instances_csv(match_id: str, q: str = ""):
         m = _match_or_404(match_id)
-        return Response(codes.csv_text(match_id, _clock(m)), media_type="text/csv",
-                        headers={"Content-Disposition": f'attachment; filename="{match_id}_instances.csv"'})
+        picked = _search(match_id, q)[0] if q.strip() else None
+        name = f"{match_id}_instances{'_filtered' if picked is not None else ''}.csv"
+        return Response(codes.csv_text(match_id, _clock(m), instances=picked), media_type="text/csv",
+                        headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+    @app.get("/api/matches/{match_id}/instances/search")
+    def instances_search(match_id: str, q: str = "", template: str = ""):
+        """Instances the query matches, plus the codes x labels matrix (issue #11)."""
+        m = _match_or_404(match_id)
+        picked, unknown = _search(match_id, q)
+        everything = codes.instances(match_id)["instances"]
+        group_labels, code_order = {}, []
+        if template:
+            try:
+                tpl = codes.get_template(template)
+            except (KeyError, CodingError):
+                tpl = None
+            if tpl:
+                ml = codes.match_labels(match_id, {"team_a": m["team_a_name"], "team_b": m["team_b_name"]})
+                code_order = [b["label"] for b in tpl.get("buttons") or []]
+                for g in tpl.get("label_groups") or []:
+                    if g.get("source") == "teams":
+                        group_labels[g["name"]] = [x["label"] for x in ml["teams"]]
+                    elif g.get("source") == "lineup":
+                        group_labels[g["name"]] = []      # only players someone tagged
+                    else:
+                        group_labels[g["name"]] = [x["label"] for x in g.get("labels") or []]
+        return {"q": q, "ids": [i["id"] for i in picked], "unknown_fields": unknown,
+                "matrix": code_matrix(everything, q or "", group_labels, code_order)}
 
     @app.post("/api/matches/{match_id}/instances", status_code=201)
     def instance_add(match_id: str, req: InstanceNew):

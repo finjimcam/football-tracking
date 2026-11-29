@@ -314,9 +314,10 @@ class CodeStore:
                 raise KeyError(iid)
             self._save(match_id, d)
 
-    def csv_text(self, match_id, clock=None):
-        """Instances as CSV, one column per label group (spreadsheet / #15 export)."""
-        inst = self._load(match_id)["instances"]
+    def csv_text(self, match_id, clock=None, instances=None):
+        """Instances as CSV, one column per label group (spreadsheet / #15 export).
+        instances: only these (a search result, issue #11) instead of all."""
+        inst = self._load(match_id)["instances"] if instances is None else instances
         groups = []
         for i in inst:
             for g in i["labels"]:
