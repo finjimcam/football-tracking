@@ -139,6 +139,28 @@ under headings, and exports the ones you keep as a zip of MP4s.
   the clips kept and dropped in the panel, is the way to improve them (issue
   #7).
 
+## Effects: pauses, part-clip marks, zoom (issue #66)
+
+Each clip's lines and highlights can be shown for part of the clip only, and
+the clip can pause and zoom. All of it is on the **effects timeline** under the
+video (like the Tracking tab's lanes): the clip and its trim on top, then one
+lane per mark, pause and zoom.
+
+- **Select** an effect by clicking its lane. Drag a bar's ends to change when it
+  is on, or drag the whole bar to move it. `{` / `}` set the selected effect's
+  start / end to the current frame; Delete removes it; Esc deselects.
+- **Pause:** `f` (or Pause here) holds the current frame for 3 s; change the
+  length in the bar that appears. Marks that start on a paused frame appear
+  0.5 s into the hold, so you can stop, then show a line.
+- **Zoom:** `z`, then drag a box on the video. It zooms in from this frame for
+  3 s, easing in and out over 0.5 s. "Follow" re-centres it on a marked player
+  every frame. Past about 2.5x the picture looks soft (the panel says so).
+- The preview plays pauses and zooms as the export will; the export draws the
+  marks after zooming so they stay sharp. `clips.csv` counts the pause time in
+  `seconds` and has `pauses` and `zooms` columns.
+- Saved beside the marks in `config/<id>_clips_marks.json` (format in
+  `tools/clip_marks.py`); files from before load unchanged.
+
 ## Files
 
 - **Tools:**
@@ -148,4 +170,5 @@ under headings, and exports the ones you keep as a zip of MP4s.
   - `app/clips.py`: Clips panel API.
   - `app/static/clips.js`: the panel; `#/lines/<id>?view=clips`.
 - **Choices:** `config/<id>_clips_export.json`, `{"clips": {"<id>": {"keep", "in", "out"}}}`.
-- **Tests:** `tests/test_detect_clips.py`.
+- **Marks and effects:** `config/<id>_clips_marks.json`, `tools/clip_marks.py`.
+- **Tests:** `tests/test_detect_clips.py`, `tests/test_clip_effects.py`.

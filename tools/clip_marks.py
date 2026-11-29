@@ -11,7 +11,18 @@ tapped him (anchors), with the same chain follower and gap filling.
 
 Saved in config/<id>_clips_marks.json:
 
-    {"clips": {"<clip id>": {"slots": [{"line": "hl", "anchors": [[frame, track_id], ...]}]}}}
+    {"clips": {"<clip id>": {
+        "slots": [{"line": "hl", "anchors": [[frame, track_id], ...], "from": frame, "to": frame}],
+        "pauses": [{"at": frame, "s": 3.0}],
+        "zooms": [{"from": frame, "to": frame, "box": [cx, cy, w], "follow": slot index | null}]}}}
+
+Effects (issue #66), all optional so older files load unchanged:
+    "from" / "to"  a mark is only drawn on these frames (missing: the whole clip)
+    pauses         the export holds frame "at" for "s" seconds; marks that start on that
+                   frame appear REVEAL_S into the hold ("stop, then show the line")
+    zooms          crop to a 16:9 box (centre cx, cy and width w, in track pixels, like the
+                   marks) for frames from..to, easing in and out over EASE_S; "follow"
+                   re-centres the box on that mark's player every frame
 
 export_clips.py draws them into the exported MP4s; app/clips.py serves them.
 """
@@ -29,31 +40,75 @@ from gap_status import observed
 
 LINES = ("back", "mid", "hl")
 HL_COLOR = (77, 216, 255)  # BGR of #FFD84D, the app's accent
+EASE_S = 0.5         # zoom in / out over this long
+REVEAL_S = 0.5       # marks starting on a pause frame appear this far into the hold
+FOLLOW_HALF = 7      # a followed zoom centres on the player's mean position over +-7 frames
+FOLLOW_LIFT = 80     # ... this far above his feet (track pixels), so the view is on his body
+MAX_PAUSE_S = 30.0
+MIN_ZOOM_W = 120     # narrowest zoom box (track pixels)
 
 
 def marks_path(match_id, config_dir=CONFIG_DIR):
     return Path(config_dir) / f"{match_id}_clips_marks.json"
 
 
-def load_marks(path):
-    """{clip_id: [slot, ...]} (missing file -> {})."""
+EMPTY = {"slots": [], "pauses": [], "zooms": []}
+
+
+def load_effects(path):
+    """{clip_id: {"slots": [...], "pauses": [...], "zooms": [...]}} (missing file -> {})."""
     path = Path(path)
     if not path.exists():
         return {}
     with open(path, encoding="utf-8") as f:
-        return {k: v.get("slots", []) for k, v in json.load(f).get("clips", {}).items()}
+        clips = json.load(f).get("clips", {})
+    return {k: {n: list(v.get(n) or []) for n in EMPTY} for k, v in clips.items()}
 
 
-def save_marks(path, marks):
+def load_marks(path):
+    """{clip_id: [slot, ...]} (missing file -> {})."""
+    return {k: v["slots"] for k, v in load_effects(path).items()}
+
+
+def save_effects(path, effects):
+    """effects: {clip_id: {"slots", "pauses", "zooms"}}; clips with nothing on them are left out,
+    and so are empty pause / zoom lists (older readers see the same file as before)."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
+    out = {}
+    for k, v in sorted(effects.items()):
+        e = {n: list(v.get(n) or []) for n in EMPTY}
+        if any(e.values()):
+            out[k] = {n: x for n, x in e.items() if x or n == "slots"}
     tmp = path.with_suffix(".tmp")
     with open(tmp, "w", encoding="utf-8") as f:
-        json.dump({"clips": {k: {"slots": v} for k, v in sorted(marks.items()) if v}}, f, indent=1)
+        json.dump({"clips": out}, f, indent=1)
     tmp.replace(path)
 
 
-def clean_slots(slots):
+def save_marks(path, marks):
+    """Replace the slots of each clip in `marks`, keeping its pauses and zooms."""
+    eff = load_effects(path)
+    for k, slots in marks.items():
+        eff.setdefault(k, {n: [] for n in EMPTY})["slots"] = slots
+    save_effects(path, eff)
+
+
+def _frame_range(v, lo, hi):
+    """(from, to) clamped to lo..hi; None when it covers the whole clip (or isn't set)."""
+    a, b = v.get("from"), v.get("to")
+    if a is None and b is None:
+        return None
+    a = lo if a is None else min(max(int(a), lo), hi)
+    b = hi if b is None else min(max(int(b), lo), hi)
+    if b < a:
+        a, b = b, a
+    return None if (a, b) == (lo, hi) else (a, b)
+
+
+def clean_slots(slots, lo=None, hi=None):
+    """Checked slots. A slot's from / to are kept; with the clip's lo / hi they are clamped to
+    it, and dropped when they cover the whole clip."""
     out = []
     for sl in slots or []:
         if sl.get("line") not in LINES:
@@ -61,8 +116,138 @@ def clean_slots(slots):
         anchors = norm_anchors(sl.get("anchors", []))
         if not anchors:
             raise ValueError("every slot needs an anchor")
-        out.append({"line": sl["line"], "anchors": anchors})
+        o = {"line": sl["line"], "anchors": anchors}
+        if lo is None:
+            o.update({k: int(sl[k]) for k in ("from", "to") if sl.get(k) is not None})
+        else:
+            r = _frame_range(sl, lo, hi)
+            if r:
+                o["from"], o["to"] = r
+        out.append(o)
     return out
+
+
+def clean_pauses(pauses, lo, hi):
+    """One pause per frame, inside the clip, 0.2-30 s, in frame order."""
+    out = {}
+    for p in pauses or []:
+        at = int(p["at"])
+        if not lo <= at <= hi:
+            raise ValueError("A pause must be inside the clip")
+        s = float(p.get("s", 3.0))
+        if not 0.2 <= s <= MAX_PAUSE_S:
+            raise ValueError(f"A pause lasts 0.2 to {MAX_PAUSE_S:.0f} seconds")
+        out[at] = {"at": at, "s": round(s, 2)}
+    return [out[k] for k in sorted(out)]
+
+
+def fit_box(cx, cy, w, width, height):
+    """A 16:9 (the video's shape) box of width w centred as near (cx, cy) as stays on screen."""
+    w = min(max(float(w), MIN_ZOOM_W), width)
+    h = w * height / width
+    return min(max(float(cx), w / 2), width - w / 2), min(max(float(cy), h / 2), height - h / 2), w
+
+
+def clean_zooms(zooms, lo, hi, n_slots, width, height):
+    out = []
+    for z in zooms or []:
+        r = _frame_range(z, lo, hi) or (lo, hi)
+        if r[1] - r[0] < 2:
+            raise ValueError("A zoom needs at least a few frames")
+        cx, cy, w = fit_box(*z["box"], width, height)
+        fol = z.get("follow")
+        fol = int(fol) if fol is not None and 0 <= int(fol) < n_slots else None
+        out.append({"from": r[0], "to": r[1], "box": [round(cx, 1), round(cy, 1), round(w, 1)], "follow": fol})
+    return sorted(out, key=lambda z: z["from"])
+
+
+def slot_on(slot, f):
+    """Is this mark drawn on frame f?"""
+    a, b = slot.get("from"), slot.get("to")
+    return (a is None or f >= a) and (b is None or f <= b)
+
+
+def smoothstep(t):
+    t = min(max(t, 0.0), 1.0)
+    return t * t * (3 - 2 * t)
+
+
+def follow_centres(chain, a, b, default):
+    """{frame: (x, y)} for frames a..b: the followed player's mean foot position over
+    +-FOLLOW_HALF frames, FOLLOW_LIFT above his feet, held where he isn't seen. The Clips panel
+    (clips.js followCentres) does the same so the preview matches."""
+    pts = (chain or {}).get("pts", {})
+    out, last = {}, None
+    for f in range(a, b + 1):
+        xs = [(p[3], p[4]) for g in range(f - FOLLOW_HALF, f + FOLLOW_HALF + 1) if (p := pts.get(g))]
+        if xs:
+            last = (sum(x for x, _ in xs) / len(xs), sum(y for _, y in xs) / len(xs) - FOLLOW_LIFT)
+        out[f] = last
+    first = next((v for v in out.values() if v), default)
+    return {f: (v or first) for f, v in out.items()}
+
+
+def zoom_box(zoom, f, fps, width, height, centre=None):
+    """(x0, y0, w, h) of the view on frame f under this zoom (the full frame outside it), easing
+    from the full frame to the box over EASE_S at each end. centre: a followed player's (x, y)
+    on f, in place of the box's own. Same as clips.js zoomBox."""
+    a, b = zoom["from"], zoom["to"]
+    if not a <= f <= b:
+        return 0.0, 0.0, float(width), float(height)
+    ease = max(1.0, min(EASE_S * fps, (b - a) / 2))
+    t = smoothstep(min((f - a) / ease, (b - f) / ease))
+    cx, cy, w = zoom["box"]
+    if centre:
+        cx, cy = centre
+    cx, cy, w = fit_box(cx, cy, w, width, height)
+    vw = width + (w - width) * t
+    vh = vw * height / width
+    x = width / 2 + (cx - width / 2) * t - vw / 2
+    y = height / 2 + (cy - height / 2) * t - vh / 2
+    return min(max(x, 0.0), width - vw), min(max(y, 0.0), height - vh), vw, vh
+
+
+def view_at(zooms, f, fps, width, height, centres=None):
+    """The view on frame f: the first zoom covering it, else the full frame. centres:
+    {zoom index: {frame: (x, y)}} for followed zooms."""
+    for i, z in enumerate(zooms or []):
+        if z["from"] <= f <= z["to"]:
+            return zoom_box(z, f, fps, width, height, (centres or {}).get(i, {}).get(f))
+    return 0.0, 0.0, float(width), float(height)
+
+
+def zoom_frame(frame, box):
+    """Crop the frame to box (x0, y0, w, h in the frame's own pixels) and scale it back up."""
+    x0, y0, w, h = box
+    H, W = frame.shape[:2]
+    if w >= W - 0.5:
+        return frame
+    M = np.float32([[W / w, 0, -x0 * W / w], [0, H / h, -y0 * H / h]])
+    return cv2.warpAffine(frame, M, (W, H), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
+
+
+def zoom_items(items, box, scale, frame_w):
+    """Marks moved into a zoomed view: (items, scale) for draw_marks, which draws at
+    position * scale. box is in frame pixels."""
+    x0, y0, w, _h = box
+    k = frame_w / w
+    return [(ln, fx - x0 / scale, fy - y0 / scale, py, tid, st, ci) for ln, fx, fy, py, tid, st, ci in items], scale * k
+
+
+def timeline(a, b, pauses, fps):
+    """The exported frames in order: [(source frame, hold)], hold 0 for the frame itself and
+    1, 2, ... for its repeats while paused on it."""
+    hold = {p["at"]: int(round(p["s"] * fps)) for p in pauses or [] if a <= p["at"] <= b}
+    out = []
+    for f in range(a, b + 1):
+        out.append((f, 0))
+        out.extend((f, i) for i in range(1, hold.get(f, 0) + 1))
+    return out
+
+
+def pause_seconds(pauses, a, b):
+    """Seconds of pauses inside frames a..b."""
+    return sum(p["s"] for p in pauses or [] if a <= p["at"] <= b)
 
 
 def clip_rows(match_id, tmp_dir, config_dir, start, end, fps):
