@@ -242,7 +242,7 @@ export async function viewPlayers(view, parts, params, ui) {
         h('span', {}, h('i', { style: `background:${BAND_COL[k]}` }), BAND_LABEL[k], h('b', { class: 'mono' }, ` ${Math.round(v)} m`)))),
       h('p', { class: 'muted pl-src' },
         p.manual
-          ? `Identity confirmed by hand (${p.anchors} anchor${p.anchors === 1 ? '' : 's'} in the Lines tab).`
+          ? `Identity confirmed by hand (${p.anchors} anchor${p.anchors === 1 ? '' : 's'} in Edit › Phases).`
           : 'Name is role-inferred from average position. If it looks wrong, fix it in Lines → Identify and press "Apply to tracking".',
         p.tracklets ? ` Built from ${p.tracklets} tracklets; ${p.fragile_links} of the joins were uncertain${p.fragile_links > 10 ? ', so parts of this path may belong to a team-mate' : ''}.` : '',
         ' Coverage gaps (', Math.round((1 - s.coverage) * 100), '% here) are left out, so distance is a lower bound.'));

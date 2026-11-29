@@ -1,4 +1,6 @@
-// Clips panel of the Lines tab (issue #58): set pieces, shots & key chances and
+import { editHref, editModes } from './edit.js';
+
+// Edit tab, Clips mode (the default; issue #58): set pieces, shots & key chances and
 // passes into the final third, found by tools/detect_clips.py. Watch each one,
 // keep or drop it, trim it, and export a team's kept clips as a zip of MP4s
 // (tools/export_clips.py), in folders per heading.
@@ -37,9 +39,10 @@ export async function viewClips(view, matchId, match, team, params, ui) {
   const { h, api, toast, setCrumb, onLeave } = ui;
   setCrumb(match);
   const enc = encodeURIComponent(matchId);
-  const modeSeg = (cur) => h('div', { class: 'seg', role: 'group', 'aria-label': 'Lines tab view' },
-    h('a', { class: 'btn small', href: `#/lines/${enc}?team=${team}`, 'aria-pressed': String(cur === 'phases') }, 'Phases'),
-    h('a', { class: 'btn small', href: `#/lines/${enc}?team=${team}&view=clips`, 'aria-pressed': String(cur === 'clips') }, 'Clips'));
+  // Tracking opens on the frame on screen, with "Back to clip" to come back here
+  // (st is declared further down: before that, e.g. on "No clips yet", there is no clip to return to)
+  const trackingHere = () => { try { return st.clip ? { f: st.cur, back: 'clips:' + st.clip.id } : {}; } catch { return {}; } };
+  const modeSeg = (cur) => editModes(h, matchId, team, cur, trackingHere);
   const queueDetect = async () => {
     try {
       const job = await api('/jobs', { method: 'POST', body: { stage: 'b_clips', match_id: matchId, params: {} } });
@@ -67,7 +70,7 @@ export async function viewClips(view, matchId, match, team, params, ui) {
 
   // ---------- layout ----------
   const teamSel = h('select', { 'aria-label': 'Team', class: 'mini-select', onchange: () => {
-    location.hash = `#/lines/${enc}?team=${teamSel.value}&view=clips`;
+    location.hash = editHref(matchId, { view: 'clips', team: teamSel.value });
   } }, ['team_a', 'team_b'].map((t) => h('option', { value: t, selected: t === team || null },
     t === 'team_a' ? match.team_a_name : match.team_b_name)));
   const list = h('div', { class: 'scroll lines-list clips-list' });
@@ -107,6 +110,9 @@ export async function viewClips(view, matchId, match, team, params, ui) {
     btn('Full clip', 'Undo the trim and any added time', () => setExport(st.clip.id, { reset_trim: true })),
     h('div', { class: 'spacer' }), exportInfo);
   const msg = h('div', { class: 'note', role: 'status', 'aria-live': 'polite', style: 'min-height:18px' });
+  const fixTrackBtn = h('a', { class: 'btn small', href: editHref(matchId, { view: 'tracking', team }),
+    title: 'Open Tracking on this frame to fix a player’s track; “Back to clip” brings you back here' }, 'Fix tracking here');
+  fixTrackBtn.addEventListener('click', () => { fixTrackBtn.href = editHref(matchId, { view: 'tracking', team, ...trackingHere() }); });
   const MODE_HELP = {
     watch: '',
     line: 'Lines: tap a player to add him to the back line, again for the midfield line, again to take him off.',
@@ -165,7 +171,7 @@ export async function viewClips(view, matchId, match, team, params, ui) {
           h('dl', { class: 'kv', style: 'margin-top:8px' }, KEYS_HELP.flatMap(([k, v]) => [h('dt', {}, k), h('dd', { style: 'font-family:var(--sans)' }, v)])))))),
     h('div', { class: 'col-main' },
       h('section', { class: 'panel' },
-        h('div', { class: 'panel-head' }, title, sub),
+        h('div', { class: 'panel-head' }, title, sub, h('div', { class: 'spacer' }), fixTrackBtn),
         h('div', { class: 'panel-body', style: 'display:flex;flex-direction:column;gap:8px' },
           stage, fxc, fxLegend, transport, marksTools, selBar, clipTools, msg)))));
 
@@ -266,7 +272,7 @@ export async function viewClips(view, matchId, match, team, params, ui) {
     const g = sum.groups.find((x) => x.group === c.group);
     if (g && !open.has(g.group)) { open.add(g.group); }
     st.cur = c.export.in;
-    history.replaceState(null, '', `#/lines/${enc}?team=${team}&view=clips&clip=${encodeURIComponent(id)}`);
+    history.replaceState(null, '', editHref(matchId, { view: 'clips', team, clip: id }));
     const kind = (g && g.kinds.find((k) => k.kind === c.kind)) || { title: c.kind };
     title.textContent = `${c.published && c.published.type === 'goal' ? 'Goal' : kind.title.replace(/s$/, '')} · ${c.clock || 'f' + c.frame}`;
     describe(c);

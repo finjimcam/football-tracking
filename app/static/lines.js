@@ -1,4 +1,6 @@
-// Lines tab: pick each phase's back line and midfield line (issue #32).
+import { editHref, editModes } from './edit.js';
+
+// Edit tab, Phases mode: pick each phase's back line and midfield line (issue #32).
 // Browser twin of tools/select_shape_players.py. Chain logic lives server-side
 // (app/lines.py -> cut_phase_clips.py), so this page draws exactly what the
 // renderer will draw.
@@ -30,22 +32,8 @@ function svg(tag, attrs) {
 
 export async function viewLines(view, parts, params, ui) {
   const { h, api, toast, every, renderTabs, setCrumb, pill, onLeave } = ui;
-  renderTabs('lines');
   const matchId = parts[1];
   const team = params.get('team') === 'team_b' ? 'team_b' : 'team_a';
-
-  if (!matchId) {
-    setCrumb(null);
-    const data = await api('/matches');
-    const ok = data.matches.filter((m) => m.pipeline === 'broadcast');
-    view.replaceChildren(h('section', { class: 'panel' },
-      h('div', { class: 'panel-head' }, h('h1', {}, 'Lines'), h('span', { class: 'muted' }, 'Pick a match')),
-      ok.length ? h('div', {}, ok.map((m) => h('a', { class: 'match-row', href: '#/lines/' + encodeURIComponent(m.match_id) },
-        h('div', { class: 'match-title' }, `${m.team_a_name} v ${m.team_b_name}`),
-        m.artifacts.possession.exists ? pill('ready', 'ready') : pill('blocked', 'needs tracking'))))
-        : h('div', { class: 'empty' }, 'No broadcast matches yet. Ingest a video that has a config/<id>_match.json, then run its pipeline down to "Compute possession".')));
-    return;
-  }
 
   let match;
   try { match = await api('/matches/' + encodeURIComponent(matchId)); } catch (e) {
@@ -75,7 +63,7 @@ export async function viewLines(view, parts, params, ui) {
   const list = h('div', { class: 'scroll lines-list' });
   const progress = h('span', { class: 'muted mono', style: 'font-size:11px' });
   const teamSel = h('select', { 'aria-label': 'Team', class: 'mini-select', onchange: () => {
-    location.hash = `#/lines/${encodeURIComponent(matchId)}?team=${teamSel.value}`;
+    location.hash = editHref(matchId, { view: 'phases', team: teamSel.value });
   } }, ['team_a', 'team_b'].map((t) => h('option', { value: t, selected: t === team || null },
     t === team ? sum.team_name : (t === 'team_a' ? match.team_a_name : match.team_b_name))));
 
@@ -307,9 +295,7 @@ export async function viewLines(view, parts, params, ui) {
     h('div', { class: 'col-side lines-side' },
       h('section', { class: 'panel', 'aria-labelledby': 'h-phases' },
         h('div', { class: 'panel-head' }, h('h1', { id: 'h-phases' }, 'Phases'), progress, h('div', { class: 'spacer' }),
-          h('div', { class: 'seg', role: 'group', 'aria-label': 'Lines tab view' },
-            h('a', { class: 'btn small', href: `#/lines/${encodeURIComponent(matchId)}?team=${team}`, 'aria-pressed': 'true' }, 'Phases'),
-            h('a', { class: 'btn small', href: `#/lines/${encodeURIComponent(matchId)}?team=${team}&view=clips`, 'aria-pressed': 'false' }, 'Clips')),
+          editModes(h, matchId, team, 'phases', () => ({ f: st.cur, back: st.phaseStart != null ? 'phases:' + st.phaseStart : null })),
           teamSel),
         list),
       h('section', { class: 'panel' }, h('div', { class: 'panel-body', style: 'display:flex;flex-direction:column;gap:10px' },
@@ -390,7 +376,8 @@ export async function viewLines(view, parts, params, ui) {
       st.cur = d.keyframe;
       st.dirty = false;
       msg.textContent = d.source === 'auto' ? 'Pre-filled with the automatic guess: check it, fix it, then Save + next.' : '';
-      history.replaceState(null, '', `#/lines/${encodeURIComponent(matchId)}?team=${team}&phase=${start}`);
+      st.phaseStart = start;
+      history.replaceState(null, '', editHref(matchId, { view: 'phases', team, phase: start }));
       drawList();
       draw();
     } catch (e) { toast(e.message, true); } finally { st.busy = false; }

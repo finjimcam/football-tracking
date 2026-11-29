@@ -15,6 +15,10 @@ python tools/serve_app.py --busy-check ~/claude-tg/bin/media-busy   # on pphub
 Use `.venv/bin/python` on pphub. Needs `fastapi` and `uvicorn` (in requirements.txt).
 
 ## What it does
+The top bar has five tabs: **Matches**, **Edit**, **Code**, **Players** and
+**Library**. The activity chip on the right (*Idle* / *1 running*) opens the
+job history.
+
 - **Matches**: every ingested match (`.tmp/<match_id>/meta.json`) with a
   per-stage status strip, plus the videos in `videos/` with an **Ingest**
   button for the ones that haven't been ingested yet.
@@ -22,10 +26,20 @@ Use `.venv/bin/python` on pphub. Needs `fastapi` and `uvicorn` (in requirements.
   *to do / done / stale / blocked*, based only on which artifacts exist and
   how old they are (`app/matches.py`), with a **Run** button and an options
   form. Leave a box empty to use the tool's own default. Outputs can be
-  downloaded from here.
-- **Jobs**: the history of every job, with its log, exit code and timings.
-  Queued or running jobs can be cancelled.
-- **Lines** (broadcast matches): pick the back line and midfield line for each
+  downloaded from here. The side column has the match's **Details** (season,
+  round, date, teams, home side, result, lineups and linked files, from
+  `config/library.json`: press *Edit*, or *Import from match config*) and
+  its **Jobs** with the live log.
+- **Jobs** (`#/jobs`, from the activity chip): the history of every job, with
+  its log, exit code and timings. Queued or running jobs can be cancelled.
+- **Edit** (broadcast matches): everything that edits the match video, in
+  three modes switched at the top: **Clips** (the default), **Phases** and
+  **Tracking**. The route is `#/edit/<id>?view=clips|phases|tracking&team=…`
+  (`app/static/edit.js`); old `#/lines/…` and `#/tracking/…` links still work.
+  *Fix tracking here* on a clip, or the *Tracking* button in Clips or Phases,
+  opens Tracking on the frame you're on, with *← Back to clip* / *← Back to
+  phase* to return. Fixes made there show in Clips and Phases straight away.
+- **Edit → Phases**: pick the back line and midfield line for each
   of a team's out-of-possession phases. This is the browser version of
   `tools/select_shape_players.py`. Click a player to cycle none → back →
   midfield. Right-click (or use Re-link mode) to put a lost chain back on a
@@ -91,7 +105,7 @@ Use `.venv/bin/python` on pphub. Needs `fastapi` and `uvicorn` (in requirements.
   (`app/lines.py` calls the same functions), so the page shows exactly what
   the render will draw. Keys: a/d ±0.5 s, A/D ±2 s, ,/. ±1 frame, Home phase start, k
   play, j auto-fix, n next auto-fix marker, Enter save + next, s skip, r auto guess, c clear, p previous.
-- **Lines → Clips** (issue #58): the *Clips* button at the top of the Lines tab
+- **Edit → Clips** (issue #58, the default mode)
   lists the clips `tools/detect_clips.py` found for the team picked. Under
   **Set pieces** come goal kicks, throw-ins, corners and free kicks. Then
   **Shots & key chances** and **Passes into the final third**. Click one to
@@ -106,7 +120,7 @@ Use `.venv/bin/python` on pphub. Needs `fastapi` and `uvicorn` (in requirements.
     shot map, commentary) show its minute, player and outcome.
   - Run *Detect clips* on the match page first. See
     [workflows/detect_clips.md](../workflows/detect_clips.md).
-- **Tracking** (broadcast matches, issue #42): follow every player's track
+- **Edit → Tracking** (issue #42): follow every player's track
   and fix it by hand. The video has a box and a name on every identified
   player: solid when tracked, dashed amber when predicted across a gap of
   1 s or less, dashed yellow for your hand-drawn boxes. Unlabelled boxes are
@@ -131,7 +145,7 @@ Use `.venv/bin/python` on pphub. Needs `fastapi` and `uvicorn` (in requirements.
 
   Fixes save as you go to `config/<id>_track_edits.json`. They are never
   baked into `tracks.parquet`: `tools/track_edits.py` applies them whenever a
-  tool loads tracks (`_common.load_tracks`). The Lines tab picks them up
+  tool loads tracks (`_common.load_tracks`). Clips and Phases pick them up
   straight away. Possession, positions, physical and the tracking render
   show as *stale* until you re-run them. Keys: k play, ,/. ±1 frame,
   a/d ±2 s, n/p next/previous problem, b draw, Esc cancel.
@@ -149,15 +163,13 @@ Use `.venv/bin/python` on pphub. Needs `fastapi` and `uvicorn` (in requirements.
   `player_map.json`: a gold dot means anchors you set in Identify mode, and
   the note under the stats says how many of a chain's joins were
   uncertain. A wide heatmap with many uncertain joins usually means the
-  chain picks up a team-mate, so add anchors in the Lines tab and press
+  chain picks up a team-mate, so add anchors in Edit → Phases (Identify) and press
   *Apply to tracking*. The tab reloads the new identities by itself.
 - **Library** (issue #16): teams, players, competitions, seasons and
-  squads, plus which match video belongs to which season and teams. It all
-  lives in one hand-editable file, `config/library.json`
-  (`tools/library.py`, `app/library.py`). *Matches* lists every ingested
-  video. Open one to set its season, round, date, the two teams and home
-  side, and to see the video and data files linked to it. *Import from
-  match config* fills all of that, plus both lineups, from
+  squads. It all lives in one hand-editable file, `config/library.json`
+  (`tools/library.py`, `app/library.py`). Which season and teams a match
+  belongs to is set in the **Details** panel on its match page. *Import from
+  match config* there fills season, teams and both lineups from
   `config/<id>_match.json` and `_reference.json`. Running it again only
   fills gaps and never overwrites your edits. *Competitions & seasons*
   adds and renames them. Each team page edits name, short name, colour and
@@ -166,7 +178,7 @@ Use `.venv/bin/python` on pphub. Needs `fastapi` and `uvicorn` (in requirements.
   keeps history straight. A typed name that's already in the library links
   to that player. Every change is checked before it's saved: no shirt
   number twice in a squad, no deleting a team or season that's still
-  used. The Lines tab's Identify picker lists the match lineup, then the
+  used. The Identify picker (Edit → Phases) lists the match lineup, then the
   rest of the squad as subs.
 - **Code** (issue #3): the match video with a *code window* of tagging
   buttons beside it, like a Sportscode code window or a Nacsport category
@@ -190,8 +202,9 @@ Use `.venv/bin/python` on pphub. Needs `fastapi` and `uvicorn` (in requirements.
   from `GET /api/matches/{id}/video` with HTTP Range, so the browser can seek
   without downloading the whole file. It needs a codec the browser plays
   (H.264 MP4 does).
-- **Review / Sorter / Matrix / Present** tabs are placeholders that
-  link to the issues that will build them (#1, #4, #11, #12).
+- **Not built yet**: Review (#1), Sorter (#4), Matrix (#11) and Present
+  (#12). They work on Code's tagged instances, so each will appear inside
+  Code when it's built. They have no placeholder tabs.
 
 ## Two pipelines
 A match whose `config/<id>_match.json` exists gets the **broadcast** pipeline
