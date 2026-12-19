@@ -751,7 +751,46 @@ def shape_costs(T, pins, K, fps, w_shape=1.0, sigma_m=6.0, cap_s=20.0):
     return nc - nc.min(axis=1, keepdims=True)
 
 
-def link_anchored(T, fps, a, window, pins, K, time_limit=900.0, partners=None):
+def appearance_costs(T, pins, K, fps, emb, w=1.0, cap_s=20.0, center=True):
+    """(n, K) cost of giving each tracklet to each player, from how it looks
+    (issue #82). emb: {tracklet: unit re-ID vector} (tools/embed_tracklets.py).
+    Teammates share a kit, so the team's mean vector is removed first
+    (center): what is left is what tells them apart (skin, hair, build,
+    boots). Measured on Man City H1 anchors, same-team rank-1 across the
+    calibration clips: 42% raw, 60% centred (chance ~9%). A player's
+    prototype is the mean of the tracklets named as him; a tracklet costs
+    w x its length (s, capped) x how much less it resembles him than the
+    player it resembles most. Zero for tracklets without a vector and for
+    players with no named tracklet with one."""
+    n = len(T)
+    nc = np.zeros((n, K))
+    if not emb or w <= 0:
+        return nc
+    tid = T["tracklet"].to_numpy()
+    rows = [i for i in range(n) if int(tid[i]) in emb]
+    if len(rows) < 2:
+        return nc
+    X = np.stack([np.asarray(emb[int(tid[i])], float) for i in rows])
+    if center:
+        X = X - X.mean(axis=0)
+    X /= np.linalg.norm(X, axis=1, keepdims=True) + 1e-9
+    pos = {i: r for r, i in enumerate(rows)}
+    proto, ks = [], []
+    for k in range(K):
+        mine = [pos[i] for i, kk in pins.items() if kk == k and i in pos]
+        if mine:
+            v = X[mine].mean(axis=0)
+            proto.append(v / (np.linalg.norm(v) + 1e-9))
+            ks.append(k)
+    if len(ks) < 2:
+        return nc
+    S = X @ np.stack(proto).T                       # (rows, players with a prototype)
+    dur = np.minimum(T["n"].to_numpy(float)[rows] / fps, cap_s)
+    nc[np.ix_(rows, ks)] = w * dur[:, None] * (S.max(axis=1, keepdims=True) - S)
+    return nc
+
+
+def link_anchored(T, fps, a, window, pins, K, time_limit=900.0, partners=None, reid=None):
     """K disjoint chains, one per PLAYER, through the tracklets the analyst
     named (issue #46). pins = {tracklet: player index}. A multi-commodity
     flow solved as an integer programme: each player's chain must pass
@@ -789,6 +828,8 @@ def link_anchored(T, fps, a, window, pins, K, time_limit=900.0, partners=None):
         Ds = np.r_[Ds, np.full(len(extra), np.nan)]
     n, E = len(T), len(I)
     nc = shape_costs(T, pin_ix, K, fps, a.w_shape, a.shape_sigma_m) if a.w_shape > 0 else np.zeros((n, K))
+    if reid and getattr(a, "w_reid", 0) > 0:  # issue #82: appearance
+        nc = nc + appearance_costs(T, pin_ix, K, fps, reid, a.w_reid, cap_s=a.reid_cap_s)
     nv = E + 2 * n  # per player: links, starts, ends
     c = np.zeros(K * nv)
     for k in range(K):
@@ -1277,6 +1318,10 @@ def main():
     parser.add_argument("--partial-rounds", type=int, default=10, help="fill_partial: rounds (one piece per gap per round)")
     parser.add_argument("--partial-v", type=float, default=6.0, help="fill_partial: running speed for the reach test, m/s")
     parser.add_argument("--partial-slack-m", type=float, default=2.0, help="fill_partial: slack on the reach test, m")
+    parser.add_argument("--w-reid", type=float, default=0.0,
+                        help="Weight of the appearance (re-ID) cost in the anchored solve, per second of "
+                             "tracklet; needs tracklet_embeddings.npz from tools/embed_tracklets.py (issue #82). 0 = off")
+    parser.add_argument("--reid-cap-s", type=float, default=20.0, help="Cap on the tracklet length the re-ID cost scales with, s")
     parser.add_argument("--dump-link-graph", default=None, metavar="DIR",
                         help="Write each team's linking input (tracklets, pins, partners) to DIR (diagnosis)")
     parser.add_argument("--reuse-tracklets", action="store_true",
@@ -1462,6 +1507,11 @@ def main():
                 pickle.dump({"sel": sel, "pins": pins, "numbers": numbers, "partners": partners,
                              "window": (f_lo, f_hi), "fps": fps, "args": vars(a)}, fh)
         team_roles[team] = roles
+    reid = None
+    if a.w_reid > 0:  # issue #82: appearance embeddings from tools/embed_tracklets.py
+        from embed_tracklets import load_embeddings
+        reid = load_embeddings(mdir / "tracklet_embeddings.npz", pd.read_parquet(cache_p, columns=["frame", "tracklet"]))
+        print(f"  appearance (re-ID) term: {'off, no usable tracklet_embeddings.npz' if reid is None else f'{len(reid)} tracklets, w={a.w_reid:g}'}")
     solved = {}
     todo = {t: j for t, j in jobs.items() if j[2] and a.anchor_solve}
     if todo:
@@ -1469,7 +1519,8 @@ def main():
         from concurrent.futures import ProcessPoolExecutor
         with ProcessPoolExecutor(max_workers=len(todo)) as ex:
             fut = {team: ex.submit(link_anchored, sel, fps, a, (f_lo, f_hi), pins, len(numbers),
-                                   a.anchor_time_limit, partners)
+                                   a.anchor_time_limit, partners,
+                                   {t: reid[t] for t in sel["tracklet"].astype(int) if t in reid} if reid else None)
                    for team, (base, sel, pins, dropped, numbers, partners) in todo.items()}
             for team, fu in fut.items():
                 try:
