@@ -362,6 +362,18 @@ python tools/cut_phase_clips.py --match-id <id> --team team_a --shape-selection 
   12/20 before and 11/20 after (noise at this size): the change fills gaps,
   it does not fix who is who. Old behaviour: `--partial-max-gap-s 10
   --partial-rounds 3 --partial-v 7 --partial-slack-m 3`.
+- **Appearance re-ID** (issue #82, opt-in `--w-reid`): `tools/embed_tracklets.py`
+  embeds every tracklet (OSNet-AIN, MSMT17 weights in
+  `/srv/football-data/models/reid`, ~6.5 min per half on the 1060) into
+  `tracklet_embeddings.npz`. With `--w-reid` the anchored solve adds a
+  per-player appearance cost against each player's look, taken from his
+  named tracklets (`--reid-refine` takes it from his first-pass chain and
+  solves again). The team's mean vector is removed first: teammates share a
+  kit, and what is left is skin, hair, build and boots. Man City H1, 62
+  held-out names (one calibration clip hidden at a time): 42 right without
+  it, 47 at w 10 (43 at w 1), with fewer implausible hand-offs (60 -> 47-51)
+  but ~1.5 pp less detected. With #101's path fill: 48/62. Not yet run per
+  period by track_periods.py.
 - **Path fill** (`--partial-cone`, issue #101, on by default): a free
   tracklet in a player's kit often changes person partway in a cluster, so
   its in-gap part ends nowhere near where he is next seen and the gap-piece
