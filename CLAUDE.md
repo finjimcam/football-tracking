@@ -86,6 +86,11 @@ still useful as a reference for the underlying library calls, but the
 `workflows/` files are the source of truth for how to actually run the
 pipeline now (CLI args + `.env` instead of notebook widgets/`input()` prompts).
 
+**Roadmap:** [docs/roadmap.md](docs/roadmap.md) is the working record for
+epic #73 (local AI analysis platform): the file contracts, where new models
+plug in, the measured state, the backlog, and the decisions and experiment
+logs. Update it when a sub-issue lands or an experiment finishes.
+
 **Pipeline stages, in order** — each maps to one workflow SOP and one or two
 tool scripts:
 
