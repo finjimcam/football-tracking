@@ -122,3 +122,14 @@ def _args():
         reward=0.5, reward_per_s=1.0, edge_s=20.0, cost_late=8.0, max_gap_s=300.0, max_succ=12,
         overlap_frames=3, w_vel=0.0, contact_role=0.6, w_shape=1.0, shape_sigma_m=6.0,
         duel_reach_m=2.0, duel_overlap_frames=10, w_reid=0.0, reid_cap_s=20.0)
+
+
+def test_link_anchored_proto_overrides_where_the_looks_come_from():
+    # the named pieces' looks point the wrong way; a refine pass's chains (proto) win
+    a = argparse.Namespace(**{**vars(_args()), "w_shape": 0.0, "w_role": 0.0, "w_reid": 2.0})
+    look0, look1 = _unit(3, 1, 0), _unit(3, 0, 1)
+    emb = {0: look1, 1: look0, 2: look0, 3: look1}
+    named, _ = T.link_anchored(_crossing(), 25.0, a, (0, 400), {0: 0, 1: 1}, 2, reid=emb)
+    assert (named[2], named[3]) == (1, 0)
+    refined, _ = T.link_anchored(_crossing(), 25.0, a, (0, 400), {0: 0, 1: 1}, 2, reid=emb, proto={2: 0, 3: 1})
+    assert (refined[2], refined[3]) == (0, 1)

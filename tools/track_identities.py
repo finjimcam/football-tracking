@@ -790,7 +790,7 @@ def appearance_costs(T, pins, K, fps, emb, w=1.0, cap_s=20.0, center=True):
     return nc
 
 
-def link_anchored(T, fps, a, window, pins, K, time_limit=900.0, partners=None, reid=None):
+def link_anchored(T, fps, a, window, pins, K, time_limit=900.0, partners=None, reid=None, proto=None):
     """K disjoint chains, one per PLAYER, through the tracklets the analyst
     named (issue #46). pins = {tracklet: player index}. A multi-commodity
     flow solved as an integer programme: each player's chain must pass
@@ -829,7 +829,10 @@ def link_anchored(T, fps, a, window, pins, K, time_limit=900.0, partners=None, r
     n, E = len(T), len(I)
     nc = shape_costs(T, pin_ix, K, fps, a.w_shape, a.shape_sigma_m) if a.w_shape > 0 else np.zeros((n, K))
     if reid and getattr(a, "w_reid", 0) > 0:  # issue #82: appearance
-        nc = nc + appearance_costs(T, pin_ix, K, fps, reid, a.w_reid, cap_s=a.reid_cap_s)
+        # proto: {tracklet: player index} to build the players' looks from
+        # (default the named tracklets; --reid-refine: a first solve's chains)
+        src = pin_ix if proto is None else {node_of[int(t)]: int(k) for t, k in proto.items() if int(t) in node_of}
+        nc = nc + appearance_costs(T, src, K, fps, reid, a.w_reid, cap_s=a.reid_cap_s)
     nv = E + 2 * n  # per player: links, starts, ends
     c = np.zeros(K * nv)
     for k in range(K):
@@ -1321,6 +1324,8 @@ def main():
     parser.add_argument("--w-reid", type=float, default=0.0,
                         help="Weight of the appearance (re-ID) cost in the anchored solve, per second of "
                              "tracklet; needs tracklet_embeddings.npz from tools/embed_tracklets.py (issue #82). 0 = off")
+    parser.add_argument("--reid-refine", action="store_true",
+                        help="Second anchored solve with each player's look taken from his first-pass chain (issue #82)")
     parser.add_argument("--reid-cap-s", type=float, default=20.0, help="Cap on the tracklet length the re-ID cost scales with, s")
     parser.add_argument("--dump-link-graph", default=None, metavar="DIR",
                         help="Write each team's linking input (tracklets, pins, partners) to DIR (diagnosis)")
@@ -1528,6 +1533,22 @@ def main():
                 except Exception as exc:  # noqa: BLE001 - fall back to the plain flow
                     print(f"  {team}: anchored solve failed ({exc}); falling back to plain linking")
                     solved[team] = None
+            if reid and a.reid_refine:
+                # issue #82: rebuild each player's look from his whole first-pass chain, solve again
+                fut = {team: ex.submit(link_anchored, sel, fps, a, (f_lo, f_hi), pins, len(numbers),
+                                       a.anchor_time_limit, partners,
+                                       {t: reid[t] for t in sel["tracklet"].astype(int) if t in reid},
+                                       solved[team][0])
+                       for team, (base, sel, pins, dropped, numbers, partners) in todo.items() if solved.get(team)}
+                for team, fu in fut.items():
+                    try:
+                        out = fu.result()
+                        if out:
+                            changed = sum(out[0].get(t) != k for t, k in solved[team][0].items())
+                            print(f"  {team}: re-ID refine pass moved {changed} tracklet(s)")
+                            solved[team] = out
+                    except Exception as exc:  # noqa: BLE001 - keep the first pass
+                        print(f"  {team}: re-ID refine pass failed ({exc}); keeping the first pass")
     for team, (base, sel, pins, dropped, numbers, partners) in jobs.items():
         variants = []
         if solved.get(team):
