@@ -143,3 +143,59 @@ def test_weighted_heatmap_counts(w, tmp_path):
     xy = np.array([[10.0, 10.0], [50.0, 30.0]])
     hist = cp.position_hist(xy, (0, 105, 0, 68), (105, 68), weights=np.array([1.0, w]))
     assert hist.sum() == pytest.approx(1.0 + w)
+
+
+def _team_rows(n=750, gap=(100, 600), shift_x=20.0):
+    """Team A: track 1 plus 5 teammates, the whole team drifting +shift_x m
+    over the clip; track 1 keeps 4 m to the right of the centroid but is not
+    seen for frames gap[0]..gap[1]. A keeper (track 9) is lost the same time."""
+    rows = []
+    for f in range(n):
+        dx = shift_x * f / n
+        for k, (x, y) in enumerate([(40, 20), (40, 30), (40, 40), (50, 25), (50, 35)]):
+            rows.append(dict(frame=f, track_id=2 + k, x=x + dx, y=y))
+        if not gap[0] <= f <= gap[1]:
+            rows.append(dict(frame=f, track_id=1, x=44 + 4 + dx, y=30))  # centroid (44,30) + (4,0)
+            rows.append(dict(frame=f, track_id=9, x=5.0, y=34.0))
+    df = pd.DataFrame(rows)
+    df["class"] = "player"
+    df["pitch_x"], df["pitch_y"] = df.pop("x"), df.pop("y")
+    return df
+
+
+def test_shape_fill_bridges_a_long_outfield_gap_along_the_team():
+    df = _team_rows()
+    team_of = {t: "team_a" for t in range(1, 7)}           # keeper 9 left out
+    out, gaps = gs.label_tracks(df, 25.0, track_ids=[1, 9], window=(0, 749), max_fill_s=3.0,
+                               **gs.pipeline_fillers(3.0, linear=True, shape_max_s=60.0, team_of=team_of))
+    g1 = gaps[gaps.track_id == 1].iloc[0]
+    assert g1["kind"] == "interpolated" and g1["reason"] == "shape"
+    fill = out[(out.track_id == 1) & (out.status == "interpolated")].sort_values("frame")
+    assert len(fill) == 501                                 # frames 100..600
+    # follows the drifting team: 4 m right of the teammates' centroid all the way
+    mid = fill[fill.frame == 350].iloc[0]
+    assert abs(mid.pitch_x - (48 + 20 * 350 / 750)) < 0.1 and abs(mid.pitch_y - 30) < 0.1
+    # the keeper's gap is not shape-filled
+    g9 = gaps[gaps.track_id == 9].iloc[0]
+    assert g9["kind"] == "unknown" and g9["reason"] == "too_long"
+
+
+def test_shape_fill_is_off_by_default():
+    df = _team_rows()
+    out, gaps = gs.label_tracks(df, 25.0, track_ids=[1], window=(0, 749), max_fill_s=3.0,
+                               **gs.pipeline_fillers(3.0, linear=True))
+    assert gaps.iloc[0]["kind"] == "unknown"
+
+
+def test_shape_fill_falls_back_to_a_line_without_enough_teammates():
+    df = _team_rows()
+    df = df[~df.track_id.isin([4, 5, 6])]                  # only 2 teammates left
+    team_of = {t: "team_a" for t in range(1, 7)}
+    out, gaps = gs.label_tracks(df, 25.0, track_ids=[1], window=(0, 749), max_fill_s=3.0,
+                               **gs.pipeline_fillers(3.0, linear=True, shape_max_s=60.0, team_of=team_of))
+    fill = out[(out.track_id == 1) & (out.status == "interpolated")].sort_values("frame")
+    a = df[(df.track_id == 1) & (df.frame == 99)].iloc[0]
+    b = df[(df.track_id == 1) & (df.frame == 601)].iloc[0]
+    m = fill[fill.frame == 350].iloc[0]
+    u = (350 - 99) / (601 - 99)
+    assert abs(m.pitch_x - (a.pitch_x + u * (b.pitch_x - a.pitch_x))) < 0.1

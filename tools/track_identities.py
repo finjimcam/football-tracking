@@ -1320,6 +1320,9 @@ def main():
     parser.add_argument("--partial-cone", action="store_true",
                         help="fill_partial: also offer runs of a free tracklet that stay inside the player's "
                              "running cone from both ends of his gap (issue #101)")
+    parser.add_argument("--shape-fill-max-s", type=float, default=0.0,
+                        help="Bridge outfield gaps longer than --fill-max-s, up to this, by the team shape "
+                             "(gap_status.shape_fill, issue #101; keepers never); 0 = off")
     parser.add_argument("--partial-pitch-margin-m", type=float, default=2.0,
                         help="fill_partial: boxes further than this outside the lines are never used (issue #101)")
     parser.add_argument("--partial-cone-min-s", type=float, default=1.0, help="fill_partial: shortest cone piece, s")
@@ -1650,7 +1653,11 @@ def main():
         idents = [*range(1, 12), *range(101, 112)]
         tracks, gaps = label_tracks(tracks, fps, track_ids=idents, window=(f_lo, f_hi),
                                     to_image=homography_to_image(calib), exclude_partners=not_players,
-                                    **pipeline_fillers(a.fill_max_s, ignore=not_players, linear=a.linear_fill),
+                                    **pipeline_fillers(a.fill_max_s, ignore=not_players, linear=a.linear_fill,
+                                                       shape_max_s=a.shape_fill_max_s,
+                                                       team_of={int(t): ("team_a" if t < 100 else "team_b")
+                                                                for t in idents if int(t) not in (1, 101)
+                                                                and 0 < int(t) < 1000}),
                                     max_fill_s=a.fill_max_s, max_absorbed_s=a.absorbed_max_s)
         gaps.to_parquet(mdir / "gaps.parquet", index=False)
         print("  gap status: " + ", ".join(f"{k} {v}" for k, v in gaps["kind"].value_counts().items())

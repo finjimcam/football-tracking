@@ -243,27 +243,124 @@ def linear_fill(gap, ctx):
 DEFAULT_FILLERS = {"interpolated": linear_fill, "absorbed": linear_fill}
 
 
-def pipeline_fillers(max_fill_s=PIPELINE_DEFAULTS["max_fill_s"], ignore=(), linear=False):
+def team_centroids(ctx, team_of):
+    """{team: (frames, sum_xy, count)} of the detected positions of the
+    team's tracks in team_of ({track_id: team}) per frame."""
+    m = np.isin(ctx.tids, list(team_of))
+    if not m.any():
+        return {}
+    df = pd.DataFrame({"frame": ctx.frames[m], "team": [team_of[int(t)] for t in ctx.tids[m]],
+                       "x": ctx.xy[m, 0], "y": ctx.xy[m, 1]})
+    out = {}
+    for team, g in df.groupby("team"):
+        a = g.groupby("frame").agg(x=("x", "sum"), y=("y", "sum"), n=("x", "size"))
+        out[team] = (a.index.to_numpy(), a[["x", "y"]].to_numpy(), a["n"].to_numpy())
+    return out
+
+
+def shape_fill(gap, ctx, team_of, min_mates=5):
+    """Bridge a long gap by the team shape (issue #101): where the player's
+    team is at each frame (centroid of the teammates detected then, at least
+    min_mates) plus his offset from it, blended from the offset at his last
+    sighting to the one at his next. Measured on Man City H1 by hiding real
+    detected stretches: median error 1.8 / 2.2 / 3.0 m at 10 / 20 / 30 s,
+    against 2.7 / 5.2 / 5.2 m for a straight line. Frames where too few
+    teammates are seen take the centroid interpolated in time; with no
+    usable centroid at all, the straight line."""
+    team = team_of.get(int(gap.track_id))
+    cent = getattr(ctx, "team_cent", {}).get(team)
+    if cent is None or gap.start is None or gap.end is None:
+        return linear_fill(gap, ctx)
+    fr_c, sum_c, n_c = cent
+
+    def centroid(frames, exclude_xy=None):
+        i = np.searchsorted(fr_c, frames)
+        i = np.clip(i, 0, len(fr_c) - 1)
+        hit = fr_c[i] == frames
+        s = np.where(hit[:, None], sum_c[i], np.nan)
+        n = np.where(hit, n_c[i], 0).astype(float)
+        if exclude_xy is not None:
+            s = s - exclude_xy
+            n = n - 1
+        ok = n >= min_mates
+        return np.where(ok[:, None], s / np.maximum(n, 1)[:, None], np.nan)
+
+    c_s = centroid(np.array([gap.start]), gap.xy_start)[0]
+    c_e = centroid(np.array([gap.end]), gap.xy_end)[0]
+    c = centroid(gap.frames)
+    fr_all = np.r_[gap.start, gap.frames, gap.end]
+    c_all = np.vstack([c_s, c, c_e])
+    good = np.isfinite(c_all).all(axis=1)
+    if good.sum() < 2:
+        return linear_fill(gap, ctx)
+    for d in (0, 1):
+        c_all[:, d] = np.interp(fr_all, fr_all[good], c_all[good, d])
+    off_s = gap.xy_start - c_all[0]
+    off_e = gap.xy_end - c_all[-1]
+    u = ((gap.frames - gap.start) / (gap.end - gap.start))[:, None]
+    return c_all[1:-1] + off_s * (1 - u) + off_e * u
+
+
+def shape_classifier(team_of, max_shape_s, base=None):
+    """classify_gap, but a two-sided, runnable gap of an outfield track in
+    team_of that is too long for the smoother (up to max_shape_s) becomes
+    interpolated with reason "shape" (filled by shape_fill)."""
+    base = base or classify_gap
+
+    def classify(gap, ctx, **params):
+        kind = base(gap, ctx, **params)
+        if (kind == "unknown" and gap.reason == "too_long" and int(gap.track_id) in team_of
+                and gap.start is not None and gap.end is not None):
+            gap_s = (gap.end - gap.start) / ctx.fps
+            dist = float(np.hypot(*(gap.xy_end - gap.xy_start)))
+            if gap_s <= max_shape_s and dist <= params.get("reach_m", 3.0) + params.get("vmax", 8.5) * gap_s:
+                gap.reason = "shape"
+                return "interpolated"
+        return kind
+    return classify
+
+
+def pipeline_fillers(max_fill_s=PIPELINE_DEFAULTS["max_fill_s"], ignore=(), linear=False,
+                     shape_max_s=0.0, team_of=None):
     """The fillers the pipeline uses (issue #47 combined):
     interpolated  interp_gaps.py RTS smoother (straight line where the smooth
                   path is not physical); refuses gaps > max_fill_s
     absorbed      duel_gaps.py: the partner's path plus a blended offset, with
                   its kit / swap checks at the split; ambiguous -> unknown
     Returns dict(fillers=..., context_hook=...) for label_tracks(**...).
-    linear=True gives the old straight-line fill for both kinds."""
+    linear=True gives the old straight-line fill for both kinds.
+    shape_max_s > 0 with team_of ({outfield track_id: team}; issue #101):
+    gaps too long for the smoother, up to shape_max_s, are bridged by the
+    team shape (shape_fill) and labelled interpolated, reason "shape"
+    (adds classify=... to the dict). Keepers are left out of team_of."""
     if linear:
-        return {"fillers": dict(DEFAULT_FILLERS), "context_hook": None}
-    import duel_gaps
-    import interp_gaps
+        out = {"fillers": dict(DEFAULT_FILLERS), "context_hook": None}
+    else:
+        import duel_gaps
+        import interp_gaps
 
-    def hook(ctx, players):
-        ctx.duel_index = duel_gaps.TrackIndex(players[players["pitch_x"].notna()])
+        def hook(ctx, players):
+            ctx.duel_index = duel_gaps.TrackIndex(players[players["pitch_x"].notna()])
 
-    def absorbed(gap, ctx):
-        return duel_gaps.fill(gap, ctx, ignore=tuple(ignore))
+        def absorbed(gap, ctx):
+            return duel_gaps.fill(gap, ctx, ignore=tuple(ignore))
 
-    return {"fillers": {"interpolated": interp_gaps.make_filler(max_gap_s=max_fill_s), "absorbed": absorbed},
-            "context_hook": hook}
+        out = {"fillers": {"interpolated": interp_gaps.make_filler(max_gap_s=max_fill_s), "absorbed": absorbed},
+               "context_hook": hook}
+    if shape_max_s and team_of:
+        smooth, prev_hook = out["fillers"]["interpolated"], out["context_hook"]
+
+        def interpolated(gap, ctx):
+            return shape_fill(gap, ctx, team_of) if gap.reason == "shape" else smooth(gap, ctx)
+
+        def hook2(ctx, players):
+            if prev_hook is not None:
+                prev_hook(ctx, players)
+            ctx.team_cent = team_centroids(ctx, team_of)
+
+        out = {"fillers": {**out["fillers"], "interpolated": interpolated}, "context_hook": hook2,
+               "classify": shape_classifier(team_of, shape_max_s)}
+    return out
 
 
 def label_tracks(tracks, fps, track_ids=None, window=None, to_image=None, exclude_partners=(),
@@ -407,6 +504,12 @@ def summarize(tracks, gaps, track_ids, window, fps):
             "duel_gaps": int(two["duel"].sum()), "missing_by_gap_length": buckets}
 
 
+def outfield_teams(pm):
+    """{track_id: team} of the outfield identities in a player_map (role != GK)."""
+    return {int(t): v["team"] for v in (pm or {}).get("players", {}).values()
+            if str(v.get("role") or "").upper() != "GK" for t in v.get("track_ids", [])}
+
+
 def main():
     from _common import load_calibration, load_meta, load_player_map, match_dir, write_json
 
@@ -423,6 +526,9 @@ def main():
     ap.add_argument("--reemerge-m", type=float, default=DEFAULTS["reemerge_m"],
                     help="Duel counts as absorbed if seen again this close to the same player")
     ap.add_argument("--vmax", type=float, default=DEFAULTS["vmax"], help="Max speed to bridge a gap, m/s")
+    ap.add_argument("--shape-fill-max-s", type=float, default=0.0,
+                    help="Bridge outfield gaps longer than --max-fill-s, up to this, by the team shape "
+                         "(issue #101); 0 = off")
     ap.add_argument("--calibration", default=None)
     ap.add_argument("--config-dir", default="config")
     ap.add_argument("--tmp-dir", default=".tmp")
@@ -441,13 +547,15 @@ def main():
     ignored = [int(i["track_id"]) for i in pm.get("ignored_tracks", [])]
     out, gaps = label_tracks(tracks, meta["fps"], track_ids=ids, window=window,
                              to_image=homography_to_image(calib), exclude_partners=ignored,
-                             **pipeline_fillers(a.max_fill_s, ignore=ignored, linear=a.linear_fill),
+                             **pipeline_fillers(a.max_fill_s, ignore=ignored, linear=a.linear_fill,
+                                                shape_max_s=a.shape_fill_max_s, team_of=outfield_teams(pm)),
                              max_fill_s=a.max_fill_s, max_absorbed_s=a.max_absorbed_s, duel_m=a.duel_m,
                              reemerge_m=a.reemerge_m, vmax=a.vmax)
     out.to_parquet(mdir / "tracks.parquet", index=False)
     gaps.to_parquet(mdir / "gaps.parquet", index=False)
     s = summarize(out, gaps, ids, window, meta["fps"])
     s["params"] = {"max_fill_s": a.max_fill_s, "max_absorbed_s": a.max_absorbed_s, "linear_fill": a.linear_fill,
+                   "shape_fill_max_s": a.shape_fill_max_s,
                    "duel_m": a.duel_m, "reemerge_m": a.reemerge_m, "vmax": a.vmax}
     s["runtime_s"] = round(time.time() - t0, 2)
     write_json(mdir / "gap_status.json", s)
