@@ -341,6 +341,62 @@ python tools/cut_phase_clips.py --match-id <id> --team team_a --shape-selection 
   have no fragment near the partner, and 53 have a same-kit fragment near the
   partner that went unclaimed or to a teammate. About half of those are extra
   bodies, because the identity is seen elsewhere at the same time.
+- **Gap pieces** (`fill_partial`, issue #94): after linking, a player's gap
+  can take the part of an unlinked same-kit tracklet that falls inside it,
+  if the piece starts and ends within reach of where he was last and is next
+  seen (`--partial-v` 6 m/s + `--partial-slack-m` 2 m). Gaps up to
+  `--partial-max-gap-s` 120 s, over `--partial-rounds` 10 rounds (one piece
+  per gap per round; the next round fills what is left either side).
+  Diagnosis on the reference half (`--dump-link-graph DIR` writes the graph
+  the linker saw): 57% of the unlinked team-kit frames sat in tracklets that
+  overlap *every* player's chain somewhere, so no chain could take them
+  whole, and fill_partial only looked at gaps under 10 s. Benchmarked
+  (`tools/benchmark.py`, reused tracklets, Man City H1): detected 80.7% ->
+  83.1%, unknown 16.0% -> 13.3%, implausible hand-offs 75 -> 60,
+  unidentified tracks 908 -> 671, anchors 62/62. The looser 7 m/s + 3 m
+  reach got 83.5% but 88 implausible hand-offs, so it was not kept. Korea v
+  Czechia, whole match through track_periods.py: detected 72.9% -> 76.3%,
+  implausible hand-offs 249 -> 183, unidentified tracks 3867 -> 2546,
+  anchors 34/36 both; identities stage 1555 s -> 1692 s (+9%). With the
+  middle calibration clip's 20 names held out, those names came out right
+  12/20 before and 11/20 after (noise at this size): the change fills gaps,
+  it does not fix who is who. Old behaviour: `--partial-max-gap-s 10
+  --partial-rounds 3 --partial-v 7 --partial-slack-m 3`.
+- **Appearance re-ID** (issue #82, opt-in `--w-reid`): `tools/embed_tracklets.py`
+  embeds every tracklet (OSNet-AIN, MSMT17 weights in
+  `/srv/football-data/models/reid`, ~6.5 min per half on the 1060) into
+  `tracklet_embeddings.npz`. With `--w-reid` the anchored solve adds a
+  per-player appearance cost against each player's look, taken from his
+  named tracklets (`--reid-refine` takes it from his first-pass chain and
+  solves again). The team's mean vector is removed first: teammates share a
+  kit, and what is left is skin, hair, build and boots. Man City H1, 62
+  held-out names (one calibration clip hidden at a time): 42 right without
+  it, 47 at w 10 (43 at w 1), with fewer implausible hand-offs (60 -> 47-51)
+  but ~1.5 pp less detected. With #101's path fill: 48/62. Not yet run per
+  period by track_periods.py.
+- **Path fill** (`--partial-cone`, issue #101, on by default): a free
+  tracklet in a player's kit often changes person partway in a cluster, so
+  its in-gap part ends nowhere near where he is next seen and the gap-piece
+  rule above refuses it. The cone rule instead offers each run of its boxes
+  that stays inside his running reach from both ends of the gap (where he
+  was last seen and where he's next seen). A run breaks where the box jumps
+  further than anyone runs between frames, keeps hand-offs under the 8 m/s
+  check, and never uses a box more than `--partial-pitch-margin-m` 2 m off
+  the pitch. The first version allowed the 2 m slack on short hand-offs and
+  tripled the implausible count (60 -> 198); fixed. Man City H1: outfield
+  detected 87.0 -> 91.5%, linking gap 6.8 -> 2.2%, hand-offs 60 -> 65,
+  held-out names 42 -> 45/62. Korea: outfield detected 79.4 -> 83.6%, gap
+  8.5 -> 4.2%, hand-offs 183 -> 198.
+- **Team-shape bridging** (`--shape-fill-max-s 60`, issue #101, on by
+  default; `gap_status.shape_fill`): a two-sided outfield gap too long for
+  the smoother (> `--fill-max-s`) is filled with the team's centroid (the
+  teammates detected at that frame) plus his offset from it, blended from
+  his last sighting to his next. It is labelled `interpolated`, reason
+  `shape` in gaps.parquet, and shows orange. Error from hiding real
+  detections: 1.8 / 2.2 / 3.0 m at 10 / 20 / 30 s, against 2.7 / 5.2 / 5.2 m
+  for a straight line. Keepers are never bridged (off camera for long
+  spells). Outfield players with a position: Man City 90.7 -> 99.5%, Korea
+  84.1 -> 97.3%.
 - **Contact swaps** (`contact_swaps.py`, issue #34): this is a proxy for
   identities that swap when two teammates collide. Take each identity's
   average place in the team shape for 3 s before and 3 s after every contact
@@ -458,6 +514,16 @@ committed; see `benchmarks/README.md`).
   `slices` (jitter and link rates by box height and crowding), `ground_truth`
   (stubs until labels exist, #78) and `runs`. A section whose inputs are
   missing says `{"status": "unavailable", "reason": ...}`.
+- `linking_gap` (issue #101): outfield players only (role != GK), sampled
+  once a second. `detected_share` is how often each outfielder has a detected,
+  named box. `linking_gap_share` counts the player-frames where he is missing
+  while a detected box in his team's kit, on the pitch, belongs to nobody:
+  better linking (appearance, path, elimination) could still win those. It is
+  an upper bound, because some free boxes are duplicates or not players.
+  `no_box_share` is missing with no such box, which is the detector's to fix
+  (#81). Man City H1: 84.6 / 9.3 / 6.2% on master, 87.0 / 6.8 / 6.2% with
+  #94. The target set with Fin (#73) is outfield players 95% tracked with the
+  right name, and the linking gap at 0.
 - `anchor_consistency` is a consistency check, not ground truth: the anchors
   constrain the linker, so it only shows where the tracks contradict them.
 - `compare A.json B.json` -> metric-by-metric table with deltas and which side

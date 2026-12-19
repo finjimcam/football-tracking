@@ -751,7 +751,46 @@ def shape_costs(T, pins, K, fps, w_shape=1.0, sigma_m=6.0, cap_s=20.0):
     return nc - nc.min(axis=1, keepdims=True)
 
 
-def link_anchored(T, fps, a, window, pins, K, time_limit=900.0, partners=None):
+def appearance_costs(T, pins, K, fps, emb, w=1.0, cap_s=20.0, center=True):
+    """(n, K) cost of giving each tracklet to each player, from how it looks
+    (issue #82). emb: {tracklet: unit re-ID vector} (tools/embed_tracklets.py).
+    Teammates share a kit, so the team's mean vector is removed first
+    (center): what is left is what tells them apart (skin, hair, build,
+    boots). Measured on Man City H1 anchors, same-team rank-1 across the
+    calibration clips: 42% raw, 60% centred (chance ~9%). A player's
+    prototype is the mean of the tracklets named as him; a tracklet costs
+    w x its length (s, capped) x how much less it resembles him than the
+    player it resembles most. Zero for tracklets without a vector and for
+    players with no named tracklet with one."""
+    n = len(T)
+    nc = np.zeros((n, K))
+    if not emb or w <= 0:
+        return nc
+    tid = T["tracklet"].to_numpy()
+    rows = [i for i in range(n) if int(tid[i]) in emb]
+    if len(rows) < 2:
+        return nc
+    X = np.stack([np.asarray(emb[int(tid[i])], float) for i in rows])
+    if center:
+        X = X - X.mean(axis=0)
+    X /= np.linalg.norm(X, axis=1, keepdims=True) + 1e-9
+    pos = {i: r for r, i in enumerate(rows)}
+    proto, ks = [], []
+    for k in range(K):
+        mine = [pos[i] for i, kk in pins.items() if kk == k and i in pos]
+        if mine:
+            v = X[mine].mean(axis=0)
+            proto.append(v / (np.linalg.norm(v) + 1e-9))
+            ks.append(k)
+    if len(ks) < 2:
+        return nc
+    S = X @ np.stack(proto).T                       # (rows, players with a prototype)
+    dur = np.minimum(T["n"].to_numpy(float)[rows] / fps, cap_s)
+    nc[np.ix_(rows, ks)] = w * dur[:, None] * (S.max(axis=1, keepdims=True) - S)
+    return nc
+
+
+def link_anchored(T, fps, a, window, pins, K, time_limit=900.0, partners=None, reid=None, proto=None):
     """K disjoint chains, one per PLAYER, through the tracklets the analyst
     named (issue #46). pins = {tracklet: player index}. A multi-commodity
     flow solved as an integer programme: each player's chain must pass
@@ -789,6 +828,11 @@ def link_anchored(T, fps, a, window, pins, K, time_limit=900.0, partners=None):
         Ds = np.r_[Ds, np.full(len(extra), np.nan)]
     n, E = len(T), len(I)
     nc = shape_costs(T, pin_ix, K, fps, a.w_shape, a.shape_sigma_m) if a.w_shape > 0 else np.zeros((n, K))
+    if reid and getattr(a, "w_reid", 0) > 0:  # issue #82: appearance
+        # proto: {tracklet: player index} to build the players' looks from
+        # (default the named tracklets; --reid-refine: a first solve's chains)
+        src = pin_ix if proto is None else {node_of[int(t)]: int(k) for t, k in proto.items() if int(t) in node_of}
+        nc = nc + appearance_costs(T, src, K, fps, reid, a.w_reid, cap_s=a.reid_cap_s)
     nv = E + 2 * n  # per player: links, starts, ends
     c = np.zeros(K * nv)
     for k in range(K):
@@ -997,7 +1041,8 @@ def assign_by_elimination(tl, roles, fps, a, ids, window_s=120.0, max_shape=1.5,
     return done
 
 
-def fill_partial(p, tl, fps, L, W, max_gap_s=10.0, v_m_s=7.0, slack_m=3.0, min_rows=5, rounds=3):
+def fill_partial(p, tl, fps, L, W, max_gap_s=120.0, v_m_s=6.0, slack_m=2.0, min_rows=5, rounds=10,
+                 cone=False, cone_min_rows=25, cone_penalty=0.5, pitch_margin_m=None):
     """"We know it's him before and after, so it's him in between" for a box
     whose tracklet doesn't fit the gap whole (issue #46): a duplicate or
     neighbour tracklet that started while his own was still running, or
@@ -1006,7 +1051,30 @@ def fill_partial(p, tl, fps, L, W, max_gap_s=10.0, v_m_s=7.0, slack_m=3.0, min_r
     becomes a new tracklet of his, when its first box is within running
     reach of where he was last seen and its last box within reach of where
     he is seen next. Lowest-cost pieces first; a gap takes one piece per
-    round. Returns (p, tl, pieces)."""
+    round. Returns (p, tl, pieces).
+
+    Issue #94: most of the player-frames left unlinked (Man City H1) sat in
+    long tracklets that overlap every player's chain somewhere, so no chain
+    could take them whole. Gaps of up to 120 s are now filled, over up to 10
+    rounds (each piece splits a gap, and the next round fills what's left);
+    the reach test is 6 m/s + 2 m (it was 7 m/s + 3 m, looser than the 8 m/s
+    plausibility check, so pieces taken right after a sighting could imply a
+    sprint no footballer makes). Benchmarked: detected share 80.7% -> 83.1%,
+    implausible hand-offs 75 -> 60, all 62 anchors kept; with the middle
+    calibration clip held out, held-out names 12/20 -> 11/20 (noise).
+
+    cone (issue #101, "basic deduction" by path): when the in-gap part of a
+    free tracklet doesn't fit whole - typically it changes person partway, in
+    a cluster, so its last box is nowhere near where the player is next
+    seen - offer each run of its boxes (>= cone_min_rows) that stays inside
+    the player's running cone from BOTH ends: within slack + v x time of
+    where he was last seen and of where he is seen next. Each such run is a
+    piece that could only be him or someone equally close; cost is the
+    endpoints' share of the cone, + cone_penalty so whole pieces go first.
+
+    pitch_margin_m (issue #101): boxes further than this outside the lines
+    (subs warming up, staff, ball boys) are never part of a piece; a whole
+    piece with one falls back to the cone runs, which stop at the line."""
     pend_cls = {"team_a": ("team_a", "unknown", "mixed"), "team_b": ("team_b", "unknown", "mixed")}
     total = 0
     for _ in range(rounds):
@@ -1038,12 +1106,40 @@ def fill_partial(p, tl, fps, L, W, max_gap_s=10.0, v_m_s=7.0, slack_m=3.0, min_r
                     if len(r) < min_rows:
                         continue
                     r = r.sort_values("frame")
+                    on_p = (np.ones(len(r), bool) if pitch_margin_m is None else
+                            (r["pitch_x"].between(-pitch_margin_m, L + pitch_margin_m)
+                             & r["pitch_y"].between(-pitch_margin_m, W + pitch_margin_m)).to_numpy())
                     f1, f2 = int(r["frame"].iat[0]), int(r["frame"].iat[-1])
                     d1 = np.hypot(r["pitch_x"].iat[0] - ext[i, 0], r["pitch_y"].iat[0] - ext[i, 1])
                     d2 = np.hypot(r["pitch_x"].iat[-1] - ent[i + 1, 0], r["pitch_y"].iat[-1] - ent[i + 1, 1])
                     t1, t2 = slack_m + v_m_s * (f1 - a0) / fps, slack_m + v_m_s * (b0 - f2) / fps
-                    if d1 <= t1 and d2 <= t2:
+                    if d1 <= t1 and d2 <= t2 and on_p.all():
                         offers.append((d1 / t1 + d2 / t2, int(k), team, (int(k), i), int(fid[c]), f1, f2))
+                    elif cone and len(r) >= cone_min_rows:
+                        fr_ = r["frame"].to_numpy()
+                        xy = r[["pitch_x", "pitch_y"]].to_numpy()
+                        tl_ = slack_m + v_m_s * (fr_ - a0) / fps
+                        tn_ = slack_m + v_m_s * (b0 - fr_) / fps
+                        dl_ = np.hypot(xy[:, 0] - ext[i, 0], xy[:, 1] - ext[i, 1])
+                        dn_ = np.hypot(xy[:, 0] - ent[i + 1, 0], xy[:, 1] - ent[i + 1, 1])
+                        # and no hand-off the plausibility check (verify_tracking: >= 3 m
+                        # at > 8 m/s) would flag: the slack is for jitter, not for speed
+                        dtl = np.maximum(fr_ - a0, 1) / fps
+                        dtn = np.maximum(b0 - fr_, 1) / fps
+                        ok = ((dl_ <= tl_) & (dn_ <= tn_) & ((dl_ < 3.0) | (dl_ <= 7.5 * dtl))
+                              & ((dn_ < 3.0) | (dn_ <= 7.5 * dtn)) & on_p)
+                        # a box that jumps further than anyone runs since the last one is
+                        # someone else (an id switch inside the tracklet): runs break there
+                        step = np.hypot(np.diff(xy[:, 0]), np.diff(xy[:, 1]))
+                        brk = np.r_[False, step > 1.0 + 10.0 * np.diff(fr_) / fps]
+                        run_id = np.cumsum(brk | np.r_[True, ok[1:] != ok[:-1]])
+                        for rid in np.unique(run_id[ok]):
+                            q = np.flatnonzero((run_id == rid) & ok)
+                            if len(q) < cone_min_rows:
+                                continue
+                            q0, q1 = q[0], q[-1]
+                            offers.append((cone_penalty + dl_[q0] / tl_[q0] + dn_[q1] / tn_[q1], int(k), team,
+                                           (int(k), i), int(fid[c]), int(fr_[q0]), int(fr_[q1])))
         if not offers:
             break
         offers.sort(key=lambda o: o[0])
@@ -1262,6 +1358,28 @@ def main():
                         help="Fill duel (absorbed) gaps up to this long along the partner's path (duel_gaps.py)")
     parser.add_argument("--linear-fill", action="store_true",
                         help="Old straight-line fill for every gap kind instead of the smoother / duel filler")
+    parser.add_argument("--partial-max-gap-s", type=float, default=120.0,
+                        help="fill_partial: longest player gap a piece of another tracklet may fill (issue #94)")
+    parser.add_argument("--partial-rounds", type=int, default=10, help="fill_partial: rounds (one piece per gap per round)")
+    parser.add_argument("--partial-cone", action=argparse.BooleanOptionalAction, default=True,
+                        help="fill_partial: also offer runs of a free tracklet that stay inside the player's "
+                             "running cone from both ends of his gap (issue #101; --no-partial-cone = off)")
+    parser.add_argument("--shape-fill-max-s", type=float, default=60.0,
+                        help="Bridge outfield gaps longer than --fill-max-s, up to this, by the team shape "
+                             "(gap_status.shape_fill, issue #101; keepers never); 0 = off (the old behaviour)")
+    parser.add_argument("--partial-pitch-margin-m", type=float, default=2.0,
+                        help="fill_partial: boxes further than this outside the lines are never used (issue #101)")
+    parser.add_argument("--partial-cone-min-s", type=float, default=1.0, help="fill_partial: shortest cone piece, s")
+    parser.add_argument("--partial-v", type=float, default=6.0, help="fill_partial: running speed for the reach test, m/s")
+    parser.add_argument("--partial-slack-m", type=float, default=2.0, help="fill_partial: slack on the reach test, m")
+    parser.add_argument("--w-reid", type=float, default=0.0,
+                        help="Weight of the appearance (re-ID) cost in the anchored solve, per second of "
+                             "tracklet; needs tracklet_embeddings.npz from tools/embed_tracklets.py (issue #82). 0 = off")
+    parser.add_argument("--reid-refine", action="store_true",
+                        help="Second anchored solve with each player's look taken from his first-pass chain (issue #82)")
+    parser.add_argument("--reid-cap-s", type=float, default=20.0, help="Cap on the tracklet length the re-ID cost scales with, s")
+    parser.add_argument("--dump-link-graph", default=None, metavar="DIR",
+                        help="Write each team's linking input (tracklets, pins, partners) to DIR (diagnosis)")
     parser.add_argument("--reuse-tracklets", action="store_true",
                         help="Reuse tracklets_cache.parquet from the last run: re-run only linking + outputs "
                              "(for tuning the linker in minutes instead of ~15)")
@@ -1436,7 +1554,20 @@ def main():
                                   same_kit=set(tl.loc[tl["cls"].isin(own), "tracklet"]), crowd_m=a.duel_crowd_m)
                     if a.duel_sigma_m > 0 else {})
         jobs[team] = (base, sel, pins, dropped, numbers, partners)
+        if a.dump_link_graph:  # issue #94: the graph the linker sees, for offline diagnosis
+            import pickle
+            from pathlib import Path as _P
+            _d = _P(a.dump_link_graph)
+            _d.mkdir(parents=True, exist_ok=True)
+            with open(_d / f"link_graph_{team}.pkl", "wb") as fh:
+                pickle.dump({"sel": sel, "pins": pins, "numbers": numbers, "partners": partners,
+                             "window": (f_lo, f_hi), "fps": fps, "args": vars(a)}, fh)
         team_roles[team] = roles
+    reid = None
+    if a.w_reid > 0:  # issue #82: appearance embeddings from tools/embed_tracklets.py
+        from embed_tracklets import load_embeddings
+        reid = load_embeddings(mdir / "tracklet_embeddings.npz", pd.read_parquet(cache_p, columns=["frame", "tracklet"]))
+        print(f"  appearance (re-ID) term: {'off, no usable tracklet_embeddings.npz' if reid is None else f'{len(reid)} tracklets, w={a.w_reid:g}'}")
     solved = {}
     todo = {t: j for t, j in jobs.items() if j[2] and a.anchor_solve}
     if todo:
@@ -1444,7 +1575,8 @@ def main():
         from concurrent.futures import ProcessPoolExecutor
         with ProcessPoolExecutor(max_workers=len(todo)) as ex:
             fut = {team: ex.submit(link_anchored, sel, fps, a, (f_lo, f_hi), pins, len(numbers),
-                                   a.anchor_time_limit, partners)
+                                   a.anchor_time_limit, partners,
+                                   {t: reid[t] for t in sel["tracklet"].astype(int) if t in reid} if reid else None)
                    for team, (base, sel, pins, dropped, numbers, partners) in todo.items()}
             for team, fu in fut.items():
                 try:
@@ -1452,6 +1584,22 @@ def main():
                 except Exception as exc:  # noqa: BLE001 - fall back to the plain flow
                     print(f"  {team}: anchored solve failed ({exc}); falling back to plain linking")
                     solved[team] = None
+            if reid and a.reid_refine:
+                # issue #82: rebuild each player's look from his whole first-pass chain, solve again
+                fut = {team: ex.submit(link_anchored, sel, fps, a, (f_lo, f_hi), pins, len(numbers),
+                                       a.anchor_time_limit, partners,
+                                       {t: reid[t] for t in sel["tracklet"].astype(int) if t in reid},
+                                       solved[team][0])
+                       for team, (base, sel, pins, dropped, numbers, partners) in todo.items() if solved.get(team)}
+                for team, fu in fut.items():
+                    try:
+                        out = fu.result()
+                        if out:
+                            changed = sum(out[0].get(t) != k for t, k in solved[team][0].items())
+                            print(f"  {team}: re-ID refine pass moved {changed} tracklet(s)")
+                            solved[team] = out
+                    except Exception as exc:  # noqa: BLE001 - keep the first pass
+                        print(f"  {team}: re-ID refine pass failed ({exc}); keeping the first pass")
     for team, (base, sel, pins, dropped, numbers, partners) in jobs.items():
         variants = []
         if solved.get(team):
@@ -1505,7 +1653,10 @@ def main():
     if anchored:
         filled = fill_gaps(tl, fps)
         print(f"  gap-filled {filled} more")
-    p, tl, n_pc = fill_partial(p, tl, fps, L, W)
+    p, tl, n_pc = fill_partial(p, tl, fps, L, W, max_gap_s=a.partial_max_gap_s, v_m_s=a.partial_v,
+                               slack_m=a.partial_slack_m, rounds=a.partial_rounds, cone=a.partial_cone,
+                               cone_min_rows=int(round(a.partial_cone_min_s * fps)),
+                               pitch_margin_m=a.partial_pitch_margin_m)
     print(f"  {n_pc} piece(s) of other tracklets given to the player whose gap they bridge")
 
     # 4b. names (role-inferred), then the analyst's manual anchors (issue #16)
@@ -1574,7 +1725,11 @@ def main():
         idents = [*range(1, 12), *range(101, 112)]
         tracks, gaps = label_tracks(tracks, fps, track_ids=idents, window=(f_lo, f_hi),
                                     to_image=homography_to_image(calib), exclude_partners=not_players,
-                                    **pipeline_fillers(a.fill_max_s, ignore=not_players, linear=a.linear_fill),
+                                    **pipeline_fillers(a.fill_max_s, ignore=not_players, linear=a.linear_fill,
+                                                       shape_max_s=a.shape_fill_max_s,
+                                                       team_of={int(t): ("team_a" if t < 100 else "team_b")
+                                                                for t in idents if int(t) not in (1, 101)
+                                                                and 0 < int(t) < 1000}),
                                     max_fill_s=a.fill_max_s, max_absorbed_s=a.absorbed_max_s)
         gaps.to_parquet(mdir / "gaps.parquet", index=False)
         print("  gap status: " + ", ".join(f"{k} {v}" for k, v in gaps["kind"].value_counts().items())
