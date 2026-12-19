@@ -130,8 +130,8 @@ Of the 19.7% of player-frames without a real detection:
 **The main audit finding:** the biggest single loss is in identity *linking*, not
 detection. Up to ≈8.5 points can be won back inside `track_identities.py`, with
 no new model. That is cheaper and more certain than any model swap, and it
-points the epic's tracking phase at #82/#83 plus linker work before a detector
-change (#81).
+points the epic's tracking phase at linker work (#94), then #82/#83, before a
+detector change (#81).
 
 ### 2.2 Known limits
 
@@ -215,11 +215,10 @@ rather than attempted with a weaker approach.
 | #92 | 5 | Long | Continuous improvement / active learning | #75, #78 | Fable |
 | #93 | 3–4 | Medium | Stopframe UI controls | #79, #87, #88 | Sonnet |
 
-**Recommended addition from this audit** (not yet an issue; proposed to Fin on
-#74): *linker recovery from #51*. Partial-tracklet links where a chain overlaps
-a duplicate, plus a review of the cost terms that reject clean no-overlap
-tracklets. It's worth up to ≈8.5 points of coverage with no new model, so it
-should come before #81–#83.
+| #94 | 2 | **High** | Linker recovery from #51 (partial-tracklet links, cost-term review) | #75 | Opus / Fable |
+
+**#94 was added by this audit.** It's worth up to ≈8.5 points of coverage with
+no new model, so it should come before #81–#83.
 
 ---
 
