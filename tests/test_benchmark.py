@@ -340,3 +340,30 @@ def test_fragile_is_unavailable_without_link_stability():
     out = B.identity(Inp(), None, H)
     assert out["links"]["fragile"] is None and "fragile_note" in out["links"]
     assert out["links"]["implausible"] == 1
+
+
+def test_linking_gap_counts_free_same_kit_boxes_against_missing_outfielders():
+    """#101. Sampled at frames 0 and 25 (1 s at 25 fps). a2 is missing at 25
+    while a free team_a box stands on the pitch (linking gap); a3 is missing
+    at 0 with no free box (no box). The keeper being missing doesn't count,
+    nor do a team_b-kit box, a box off the pitch or one off-sample."""
+    rows = [
+        (0, 1, 50, 30, "gk_a"), (0, 2, 40, 30, "team_a"),             # a3 missing at 0
+        (25, 3, 45, 30, "team_a"),                                     # a2, a1 (GK) missing at 25
+        (25, 10001, 41, 31, "team_a"),                                 # free, on pitch: the gap
+        (25, 10002, 30, 30, "team_b"),                                 # free but the other kit
+        (0, 10003, 50, 80, "team_a"),                                  # free but 12 m off the pitch
+        (10, 10004, 20, 20, "team_a"),                                 # not a sampled frame
+    ]
+    df = pd.DataFrame(rows, columns=["frame", "track_id", "pitch_x", "pitch_y", "kit"])
+    df["class"] = "player"
+    df["status"] = "detected"
+    df["kit"] = df["kit"].astype("category")
+    pm = {"players": {"a1": {"team": "team_a", "role": "GK", "track_ids": [1]},
+                      "a2": {"team": "team_a", "role": "CB", "track_ids": [2]},
+                      "a3": {"team": "team_a", "role": "CM", "track_ids": [3]}}}
+    T = B.Tracks(df, pm, (0, 49), fps=25.0)
+    out = B.linking_gap(T)["outfield"]
+    assert out["player_frames"] == 4 and out["detected"] == 2
+    assert out["linking_gap"] == 1 and out["no_box"] == 1
+    assert out["linking_gap_share"] == 0.25 and out["detected_share"] == 0.5

@@ -479,6 +479,16 @@ committed; see `benchmarks/README.md`).
   `slices` (jitter and link rates by box height and crowding), `ground_truth`
   (stubs until labels exist, #78) and `runs`. A section whose inputs are
   missing says `{"status": "unavailable", "reason": ...}`.
+- `linking_gap` (issue #101): outfield players only (role != GK), sampled
+  once a second. `detected_share` is how often each outfielder has a detected,
+  named box. `linking_gap_share` counts the player-frames where he is missing
+  while a detected box in his team's kit, on the pitch, belongs to nobody:
+  better linking (appearance, path, elimination) could still win those. It is
+  an upper bound, because some free boxes are duplicates or not players.
+  `no_box_share` is missing with no such box, which is the detector's to fix
+  (#81). Man City H1: 84.6 / 9.3 / 6.2% on master, 87.0 / 6.8 / 6.2% with
+  #94. The target set with Fin (#73) is outfield players 95% tracked with the
+  right name, and the linking gap at 0.
 - `anchor_consistency` is a consistency check, not ground truth: the anchors
   constrain the linker, so it only shows where the tracks contradict them.
 - `compare A.json B.json` -> metric-by-metric table with deltas and which side
