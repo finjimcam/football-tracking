@@ -137,7 +137,7 @@ class Inputs:
         return None
 
 
-TRACK_COLS = ("frame", "track_id", "class", "status", "x1", "y1", "x2", "y2", "pitch_x", "pitch_y")
+TRACK_COLS = ("frame", "track_id", "class", "status", "x1", "y1", "x2", "y2", "pitch_x", "pitch_y", "kit")
 EDIT_COLS = ("tracklet",)  # track_edits.py split / not_player follow tracklets
 F32 = ("x1", "y1", "x2", "y2", "pitch_x", "pitch_y")
 
@@ -175,7 +175,7 @@ def read_tracks(inp, batch_rows=1_000_000):
     if epath.exists():
         n_edits = len([e for e in load_edits(epath).get("edits", []) if e.get("kind") != "ok"])
     want = [c for c in TRACK_COLS + (EDIT_COLS if n_edits else ()) if c in names]
-    cats = [c for c in ("class", "status") if c in want]
+    cats = [c for c in ("class", "status", "kit") if c in want]
     parts = []
     with pq.ParquetFile(path, read_dictionary=cats) as pf:
         for batch in pf.iter_batches(batch_size=batch_rows, columns=want):
@@ -351,6 +351,68 @@ def coverage(T):
                        "missing_by_gap_length": s["missing_by_gap_length"]}
     else:
         out["gaps"] = unavailable("gaps.parquet missing")
+    return out
+
+
+def linking_gap(T, step_s=1.0, pitch=(105.0, 68.0), margin_m=2.0):
+    """Issue #101: how often an OUTFIELD player (role != GK) is missing while a
+    detected box of his team's kit, on the pitch, belongs to nobody. Sampled
+    every step_s. Per frame and team: missing = outfield players on the pitch
+    without a detected row; free = detected rows not given to an identity
+    (nor ignored) whose kit is the team's, inside the pitch + margin_m.
+    linking_gap = min(missing, free): player-frames better linking could
+    still win (an upper bound - some free boxes are duplicates or not
+    players). no_box = missing - linking_gap: the detector found nothing to
+    give him."""
+    if not T.ident:
+        return unavailable("player_map.json has no identities")
+    if "kit" not in T.players.columns:
+        return unavailable("tracks.parquet has no kit column")
+    roles = {k: str(v.get("role") or "") for k, v in (T.pm or {}).get("players", {}).items()}
+    lo, hi = T.window
+    step = max(1, int(round(step_s * T.fps)))
+    frames = np.arange(lo, hi + 1, step)
+    df = T.players
+    fr = df["frame"].to_numpy()
+    sampled = np.isin(fr, frames)
+    det = T.det_mask & sampled
+    tid = df["track_id"].to_numpy()
+    kit = df["kit"].astype(str).to_numpy()
+    px, py = df["pitch_x"].to_numpy(), df["pitch_y"].to_numpy()
+    on = ((px >= -margin_m) & (px <= pitch[0] + margin_m) & (py >= -margin_m) & (py <= pitch[1] + margin_m))
+    out = {"definition": linking_gap.__doc__.split("\n\n")[0].strip() if linking_gap.__doc__ else "",
+           "step_s": step_s, "per_team": {}}
+    tot = {"player_frames": 0, "detected": 0, "linking_gap": 0, "no_box": 0, "free_boxes": 0}
+    idx = {f: i for i, f in enumerate(frames)}
+    for team in TEAMS:
+        ids = [t for t, (key, tm) in T.ident.items() if tm == team and roles.get(key, "").upper() != "GK"]
+        if not ids:
+            continue
+        expected = np.zeros(len(frames), np.int64)
+        for t in ids:
+            for a, b in T.active.get(t, []):
+                expected[(frames >= a) & (frames <= b)] += 1
+        m_named = det & T.on_pitch & np.isin(tid, ids)
+        named = np.bincount([idx[f] for f in fr[m_named]], minlength=len(frames))
+        m_free = det & ~T.ident_mask & (kit == team) & on
+        free = np.bincount([idx[f] for f in fr[m_free]], minlength=len(frames))
+        missing = np.clip(expected - named, 0, None)
+        gap = np.minimum(missing, free)
+        n = int(expected.sum())
+        row = {"player_frames": n, "detected": int(np.minimum(named, expected).sum()), "linking_gap": int(gap.sum()),
+               "no_box": int((missing - gap).sum()), "free_boxes": int(free.sum())}
+        row.update({"detected_share": _share(row["detected"], n), "linking_gap_share": _share(row["linking_gap"], n),
+                    "no_box_share": _share(row["no_box"], n),
+                    "free_boxes_per_frame": _r(row["free_boxes"] / max(len(frames), 1), 3)})
+        out["per_team"][team] = row
+        for k in tot:
+            tot[k] += row[k]
+    if not tot["player_frames"]:
+        return unavailable("no outfield identities (all roles GK?)")
+    n = tot["player_frames"]
+    out["outfield"] = {**tot, "detected_share": _share(tot["detected"], n),
+                       "linking_gap_share": _share(tot["linking_gap"], n), "no_box_share": _share(tot["no_box"], n),
+                       "free_boxes_per_frame": _r(tot["free_boxes"] / max(len(frames), 1), 3)}
     return out
 
 
@@ -749,6 +811,7 @@ def score(match_id, tmp_dir, config_dir, label, out_dir, holdout_n=150):
         "label": label,
         "provenance": _section(provenance, inp, edits_info, window),
         "coverage": need_tracks(coverage, T),
+        "linking_gap": need_tracks(linking_gap, T),
         "identity": _section(identity, inp, T, H),
         "possession": _section(possession, inp),
         "events": _section(events, inp),
@@ -791,6 +854,7 @@ DIRECTIONS = (
      r"possession\.ours\.|mean_pairwise_m|mean_role_spread_m", 0),
     (r"\.n$|\.k$", 0),
     (r"(abs_error|_error|_m$|unknown|fragile|implausible|unidentified|no_box_iou|wrong_player|unknown_player|"
+     r"linking_gap_share|\.linking_gap$|\.no_box(_share)?$|free_boxes|"
      r"steps_over|accel|speed_p95|speed_p99|unmatched|wall_s|peak_rss|peak_gpu|failed_runs|fallback|"
      r"duel_gaps|gaps\.count)", -1),
     (r"(detected_share|share_by_status\.detected|\.detected$|link_stability|hit_rate|hits|recall|found|team_ok|"
@@ -857,6 +921,9 @@ def summary_lines(res):
     rows = [
         ("coverage: detected share", g("coverage", "detected_share")),
         ("coverage: unknown share", g("coverage", "overall", "share_by_status", "unknown")),
+        ("outfield: detected share", g("linking_gap", "outfield", "detected_share")),
+        ("outfield: linking gap (#101)", g("linking_gap", "outfield", "linking_gap_share")),
+        ("outfield: no box (detector)", g("linking_gap", "outfield", "no_box_share")),
         ("identity: fragile link share", g("identity", "links", "fragile_share")),
         ("identity: implausible hand-offs", g("identity", "links", "implausible")),
         ("identity: unidentified tracks", g("identity", "unidentified_tracks")),

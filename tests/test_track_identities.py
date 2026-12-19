@@ -268,6 +268,53 @@ def test_fill_partial_reach_is_no_looser_than_a_sprint():
     assert n_old == 1 and n_new == 0
 
 
+def test_fill_partial_cone_takes_the_part_of_a_switching_tracklet_that_fits():
+    """#101: tracklet 9 follows player 5 through his gap for 4 s, then (a
+    switch in a cluster) jumps onto someone 25 m away and stays there. Its
+    in-gap part ends nowhere near where 5 is seen next, so the whole-piece
+    rule refuses it; the cone rule gives 5 the first 4 s."""
+    rows = []
+    for f in range(0, 50):
+        rows.append((f, 0, 30.0, 30.0))                       # 5 seen 0-49 at x=30
+    for f in range(250, 300):
+        rows.append((f, 1, 32.0, 30.0))                       # and again from 250 at x=32
+    for f in range(50, 150):
+        rows.append((f, 9, 30.0 + 2 * (f - 50) / 100, 30.0))  # 9: on 5's path 50-149
+    for f in range(150, 300):
+        rows.append((f, 9, 55.0, 30.0))                       # then someone else, 23 m away
+    p = pd.DataFrame(rows, columns=["frame", "tracklet", "pitch_x", "pitch_y"]).assign(kit="team_a", conf=0.9)
+    tl = T.summarize(p, 25.0, 105.0, 68.0)
+    tl["identity"] = tl["tracklet"].map({0: 5, 1: 5, 9: -1})
+    tl["team"] = np.where(tl["identity"] >= 0, "team_a", "")
+    tl["link"] = ""
+    _, _, n_whole = T.fill_partial(p, tl, 25.0, 105.0, 68.0)
+    assert n_whole == 0
+    p2, tl2, n = T.fill_partial(p, tl, 25.0, 105.0, 68.0, cone=True)
+    assert n == 1
+    piece = tl2[tl2["link"] == "gap_piece"].iloc[0]
+    assert piece["identity"] == 5 and piece["start"] == 50 and 140 <= piece["end"] <= 149
+    # the rest of 9 is still free
+    assert (tl2.loc[tl2["identity"] < 0, "n"].sum()) >= 150
+
+
+def test_fill_partial_never_uses_boxes_off_the_pitch():
+    """#101: a free box follows the player along the touchline, then walks
+    4 m off the pitch (a sub warming up) before he is seen again. Without
+    the bound the whole piece fills his gap; with the 2 m margin only the
+    on-pitch part does."""
+    rows = [(f, 0, 30.0, 67.0) for f in range(50)] + [(f, 1, 31.0, 67.5) for f in range(150, 200)]
+    rows += [(f, 9, 30.0 + (f - 50) / 100, 67.0 if f < 110 else 72.0) for f in range(50, 150)]
+    p = pd.DataFrame(rows, columns=["frame", "tracklet", "pitch_x", "pitch_y"]).assign(kit="team_a", conf=0.9)
+    tl = T.summarize(p, 25.0, 105.0, 68.0)
+    tl["identity"] = tl["tracklet"].map({0: 5, 1: 5, 9: -1})
+    tl["team"] = np.where(tl["identity"] >= 0, "team_a", "")
+    tl["link"] = ""
+    _, tl1, n1 = T.fill_partial(p, tl, 25.0, 105.0, 68.0, slack_m=6.0)
+    assert n1 == 1 and tl1.loc[tl1["link"] == "gap_piece", "end"].iat[0] == 149
+    _, tl2, n2 = T.fill_partial(p, tl, 25.0, 105.0, 68.0, slack_m=6.0, cone=True, pitch_margin_m=2.0)
+    assert n2 == 1 and tl2.loc[tl2["link"] == "gap_piece", "end"].iat[0] <= 109
+
+
 def test_assign_by_elimination_gives_a_loose_tracklet_to_the_only_player_off_screen():
     a = args()
     tl = pd.DataFrame([
