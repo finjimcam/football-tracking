@@ -341,6 +341,27 @@ python tools/cut_phase_clips.py --match-id <id> --team team_a --shape-selection 
   have no fragment near the partner, and 53 have a same-kit fragment near the
   partner that went unclaimed or to a teammate. About half of those are extra
   bodies, because the identity is seen elsewhere at the same time.
+- **Gap pieces** (`fill_partial`, issue #94): after linking, a player's gap
+  can take the part of an unlinked same-kit tracklet that falls inside it,
+  if the piece starts and ends within reach of where he was last and is next
+  seen (`--partial-v` 6 m/s + `--partial-slack-m` 2 m). Gaps up to
+  `--partial-max-gap-s` 120 s, over `--partial-rounds` 10 rounds (one piece
+  per gap per round; the next round fills what is left either side).
+  Diagnosis on the reference half (`--dump-link-graph DIR` writes the graph
+  the linker saw): 57% of the unlinked team-kit frames sat in tracklets that
+  overlap *every* player's chain somewhere, so no chain could take them
+  whole, and fill_partial only looked at gaps under 10 s. Benchmarked
+  (`tools/benchmark.py`, reused tracklets, Man City H1): detected 80.7% ->
+  83.1%, unknown 16.0% -> 13.3%, implausible hand-offs 75 -> 60,
+  unidentified tracks 908 -> 671, anchors 62/62. The looser 7 m/s + 3 m
+  reach got 83.5% but 88 implausible hand-offs, so it was not kept. Korea v
+  Czechia, whole match through track_periods.py: detected 72.9% -> 76.3%,
+  implausible hand-offs 249 -> 183, unidentified tracks 3867 -> 2546,
+  anchors 34/36 both; identities stage 1555 s -> 1692 s (+9%). With the
+  middle calibration clip's 20 names held out, those names came out right
+  12/20 before and 11/20 after (noise at this size): the change fills gaps,
+  it does not fix who is who. Old behaviour: `--partial-max-gap-s 10
+  --partial-rounds 3 --partial-v 7 --partial-slack-m 3`.
 - **Contact swaps** (`contact_swaps.py`, issue #34): this is a proxy for
   identities that swap when two teammates collide. Take each identity's
   average place in the team shape for 3 s before and 3 s after every contact
