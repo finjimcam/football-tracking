@@ -1,0 +1,588 @@
+{
+ "schema": 1,
+ "match_id": "Man_City_vs_Spurs_3725_1000MB_9b38498c",
+ "label": "baseline-live",
+ "provenance": {
+  "timestamp": "2026-12-19T12:18:58+00:00",
+  "match_id": "Man_City_vs_Spurs_3725_1000MB_9b38498c",
+  "tmp_dir": "/srv/football-data/tmp",
+  "config_dir": "/home/fin/football-tracking/config",
+  "git": {
+   "commit": "89a1cb014f23933b518fc245e7e8cb7ebfe7d311",
+   "dirty": true
+  },
+  "versions": {
+   "python": "3.12.16",
+   "numpy": "2.5.4",
+   "pandas": "3.1.0",
+   "pyarrow": "26.0.1",
+   "torch": "2.14.1+cu126",
+   "ultralytics": "8.4.202"
+  },
+  "host": "pphub",
+  "inputs": {
+   "tmp/meta.json": {
+    "bytes": 1853,
+    "mtime": "2026-11-03T18:44:15+00:00"
+   },
+   "tmp/detections_meta.json": {
+    "bytes": 361,
+    "mtime": "2026-11-03T19:46:59+00:00"
+   },
+   "tmp/detections.parquet": {
+    "bytes": 51779806,
+    "mtime": "2026-11-03T19:46:58+00:00"
+   },
+   "tmp/tracks.parquet": {
+    "bytes": 64358928,
+    "mtime": "2026-11-16T21:50:30+00:00"
+   },
+   "tmp/player_map.json": {
+    "bytes": 216171,
+    "mtime": "2026-11-16T21:50:26+00:00"
+   },
+   "tmp/team_map.json": {
+    "bytes": 67742,
+    "mtime": "2026-11-16T21:50:26+00:00"
+   },
+   "tmp/identity_links.parquet": {
+    "bytes": 672617,
+    "mtime": "2026-11-16T21:50:26+00:00"
+   },
+   "tmp/gaps.parquet": null,
+   "tmp/gap_status.json": null,
+   "tmp/ball_track.parquet": {
+    "bytes": 2321126,
+    "mtime": "2026-11-16T21:50:29+00:00"
+   },
+   "tmp/possession.json": {
+    "bytes": 510,
+    "mtime": "2026-11-16T21:50:33+00:00"
+   },
+   "tmp/possession_timeline.parquet": {
+    "bytes": 1244884,
+    "mtime": "2026-11-16T21:50:33+00:00"
+   },
+   "tmp/events.json": null,
+   "tmp/verification.json": {
+    "bytes": 14441,
+    "mtime": "2026-11-16T21:51:59+00:00"
+   },
+   "config/match.json": {
+    "bytes": 2017,
+    "mtime": "2026-11-04T01:26:18+00:00"
+   },
+   "config/reference.json": {
+    "bytes": 6723,
+    "mtime": "2026-11-04T01:26:18+00:00"
+   },
+   "config/calibration.json": {
+    "bytes": 3746,
+    "mtime": "2026-11-04T01:26:18+00:00"
+   },
+   "config/identity_anchors.json": {
+    "bytes": 22252,
+    "mtime": "2026-11-16T20:14:50+00:00"
+   },
+   "config/track_edits.json": null
+  },
+  "detections_meta": {
+   "weights": "yolo26n.pt",
+   "device": "intel:gpu",
+   "input_hw": [
+    736,
+    1280
+   ],
+   "person_conf": 0.1,
+   "ball_conf": 0.05,
+   "start_frame": 1151,
+   "end_frame": 71434,
+   "frames": 70284,
+   "rows": 2560768,
+   "players_per_frame": 34.34,
+   "ball_frame_rate": 0.8212,
+   "ball_frame_rate_conf25": 0.3163,
+   "last_run_seconds": 3212.2
+  },
+  "fps": 25.0,
+  "fps_source": "meta.json",
+  "window": {
+   "start_frame": 1151,
+   "end_frame": 71434,
+   "source": "player_map",
+   "minutes": 46.86
+  },
+  "track_edits": {
+   "file": "/home/fin/football-tracking/config/Man_City_vs_Spurs_3725_1000MB_9b38498c_track_edits.json",
+   "present": false,
+   "edits": 0,
+   "applied": false
+  }
+ },
+ "coverage": {
+  "definition": "player-frames of the identities over their on-pitch time (window cut to the periods and substitution on/off frames), by gap_status.py status; unknown = on-pitch frames with no row",
+  "overall": {
+   "player_frames": 1546248,
+   "frames_by_status": {
+    "detected": 1241914,
+    "interpolated": 0,
+    "absorbed": 0,
+    "unknown": 304334
+   },
+   "share_by_status": {
+    "detected": 0.8032,
+    "interpolated": 0.0,
+    "absorbed": 0.0,
+    "unknown": 0.1968
+   }
+  },
+  "detected_share": 0.8032,
+  "per_team": {
+   "team_a": {
+    "player_frames": 773124,
+    "frames_by_status": {
+     "detected": 611542,
+     "interpolated": 0,
+     "absorbed": 0,
+     "unknown": 161582
+    },
+    "share_by_status": {
+     "detected": 0.791,
+     "interpolated": 0.0,
+     "absorbed": 0.0,
+     "unknown": 0.209
+    }
+   },
+   "team_b": {
+    "player_frames": 773124,
+    "frames_by_status": {
+     "detected": 630372,
+     "interpolated": 0,
+     "absorbed": 0,
+     "unknown": 142752
+    },
+    "share_by_status": {
+     "detected": 0.8154,
+     "interpolated": 0.0,
+     "absorbed": 0.0,
+     "unknown": 0.1846
+    }
+   }
+  },
+  "per_player": {
+   "a31": {
+    "team": "team_a",
+    "track_id": 1,
+    "detected": 0.1271,
+    "interpolated": 0.0,
+    "absorbed": 0.0,
+    "unknown": 0.8729
+   },
+   "a2": {
+    "team": "team_a",
+    "track_id": 2,
+    "detected": 0.9299,
+    "interpolated": 0.0,
+    "absorbed": 0.0,
+    "unknown": 0.0701
+   },
+   "a3": {
+    "team": "team_a",
+    "track_id": 3,
+    "detected": 0.9064,
+    "interpolated": 0.0,
+    "absorbed": 0.0,
+    "unknown": 0.0936
+   },
+   "a14": {
+    "team": "team_a",
+    "track_id": 4,
+    "detected": 0.9277,
+    "interpolated": 0.0,
+    "absorbed": 0.0,
+    "unknown": 0.0723
+   },
+   "a27": {
+    "team": "team_a",
+    "track_id": 5,
+    "detected": 0.8247,
+    "interpolated": 0.0,
+    "absorbed": 0.0,
+    "unknown": 0.1753
+   },
+   "a17": {
+    "team": "team_a",
+    "track_id": 6,
+    "detected": 0.8133,
+    "interpolated": 0.0,
+    "absorbed": 0.0,
+    "unknown": 0.1867
+   },
+   "a16": {
+    "team": "team_a",
+    "track_id": 7,
+    "detected": 0.8608,
+    "interpolated": 0.0,
+    "absorbed": 0.0,
+    "unknown": 0.1392
+   },
+   "a8": {
+    "team": "team_a",
+    "track_id": 8,
+    "detected": 0.8474,
+    "interpolated": 0.0,
+    "absorbed": 0.0,
+    "unknown": 0.1526
+   },
+   "a7": {
+    "team": "team_a",
+    "track_id": 9,
+    "detected": 0.7853,
+    "interpolated": 0.0,
+    "absorbed": 0.0,
+    "unknown": 0.2147
+   },
+   "a20": {
+    "team": "team_a",
+    "track_id": 10,
+    "detected": 0.8059,
+    "interpolated": 0.0,
+    "absorbed": 0.0,
+    "unknown": 0.1941
+   },
+   "a47": {
+    "team": "team_a",
+    "track_id": 11,
+    "detected": 0.8725,
+    "interpolated": 0.0,
+    "absorbed": 0.0,
+    "unknown": 0.1275
+   },
+   "b1": {
+    "team": "team_b",
+    "track_id": 101,
+    "detected": 0.7149,
+    "interpolated": 0.0,
+    "absorbed": 0.0,
+    "unknown": 0.2851
+   },
+   "b4": {
+    "team": "team_b",
+    "track_id": 102,
+    "detected": 0.7929,
+    "interpolated": 0.0,
+    "absorbed": 0.0,
+    "unknown": 0.2071
+   },
+   "b15": {
+    "team": "team_b",
+    "track_id": 103,
+    "detected": 0.8194,
+    "interpolated": 0.0,
+    "absorbed": 0.0,
+    "unknown": 0.1806
+   },
+   "b33": {
+    "team": "team_b",
+    "track_id": 104,
+    "detected": 0.8638,
+    "interpolated": 0.0,
+    "absorbed": 0.0,
+    "unknown": 0.1362
+   },
+   "b12": {
+    "team": "team_b",
+    "track_id": 105,
+    "detected": 0.7844,
+    "interpolated": 0.0,
+    "absorbed": 0.0,
+    "unknown": 0.2156
+   },
+   "b30": {
+    "team": "team_b",
+    "track_id": 106,
+    "detected": 0.7842,
+    "interpolated": 0.0,
+    "absorbed": 0.0,
+    "unknown": 0.2158
+   },
+   "b5": {
+    "team": "team_b",
+    "track_id": 107,
+    "detected": 0.7575,
+    "interpolated": 0.0,
+    "absorbed": 0.0,
+    "unknown": 0.2425
+   },
+   "b19": {
+    "team": "team_b",
+    "track_id": 108,
+    "detected": 0.8957,
+    "interpolated": 0.0,
+    "absorbed": 0.0,
+    "unknown": 0.1043
+   },
+   "b21": {
+    "team": "team_b",
+    "track_id": 109,
+    "detected": 0.8022,
+    "interpolated": 0.0,
+    "absorbed": 0.0,
+    "unknown": 0.1978
+   },
+   "b7": {
+    "team": "team_b",
+    "track_id": 110,
+    "detected": 0.9047,
+    "interpolated": 0.0,
+    "absorbed": 0.0,
+    "unknown": 0.0953
+   },
+   "b10": {
+    "team": "team_b",
+    "track_id": 111,
+    "detected": 0.8493,
+    "interpolated": 0.0,
+    "absorbed": 0.0,
+    "unknown": 0.1507
+   }
+  },
+  "gaps": {
+   "status": "unavailable",
+   "reason": "gaps.parquet missing"
+  }
+ },
+ "identity": {
+  "link_stability": {
+   "team_a": null,
+   "team_b": null
+  },
+  "identified_detection_fraction": 0.717,
+  "unidentified_tracks": 889,
+  "ignored_tracks": 2172,
+  "links": {
+   "vmax_mps": 8.0,
+   "links": 1718,
+   "fragile": null,
+   "fragile_share": null,
+   "implausible": 68,
+   "implausible_share": 0.0396,
+   "fragile_note": "no link stability in identity_links.parquet (anchored solve or --no-stability)",
+   "per_team": {
+    "team_a": {
+     "links": 751,
+     "fragile": null,
+     "fragile_share": null,
+     "implausible": 19,
+     "implausible_share": 0.0253,
+     "fragile_note": "no link stability in identity_links.parquet (anchored solve or --no-stability)"
+    },
+    "team_b": {
+     "links": 967,
+     "fragile": null,
+     "fragile_share": null,
+     "implausible": 49,
+     "implausible_share": 0.0507,
+     "fragile_note": "no link stability in identity_links.parquet (anchored solve or --no-stability)"
+    }
+   }
+  },
+  "role_separability": {
+   "team_a": {
+    "separability": 1.871,
+    "mean_pairwise_m": 17.9,
+    "mean_role_spread_m": 9.5
+   },
+   "team_b": {
+    "separability": 2.343,
+    "mean_pairwise_m": 18.0,
+    "mean_role_spread_m": 7.7
+   }
+  },
+  "anchor_consistency": {
+   "hits": 62,
+   "total": 62,
+   "no_box_iou": 0,
+   "wrong_player": 0,
+   "unknown_player": 0,
+   "hit_rate": 1.0,
+   "min_iou": 0.5,
+   "note": "consistency check, NOT held-out ground truth: the anchors constrain the linker (track_identities.py), so a miss means the tracks contradict an anchor"
+  }
+ },
+ "possession": {
+  "ours": {
+   "team_a_time_pct": 59.9,
+   "team_b_time_pct": 40.1,
+   "team_a_pct": 60.3,
+   "team_b_pct": 39.7,
+   "ball_detection_rate": 0.5663,
+   "possession_switches": 128,
+   "confidence": "high"
+  },
+  "reference_full_match_pct": {
+   "team_a": 71.2,
+   "team_b": 28.8
+  },
+  "team_a_time_pct_abs_error": 11.3,
+  "note": "ours = tracked window, reference = Opta full match",
+  "opta_events": {
+   "possession_agree": {
+    "k": 18,
+    "n": 23,
+    "rate": 0.7826
+   },
+   "named_player_nearest_ball": {
+    "k": 3,
+    "n": 12,
+    "rate": 0.25
+   },
+   "named_player_near_ball_at_all": {
+    "k": 3,
+    "n": 12,
+    "rate": 0.25
+   }
+  }
+ },
+ "events": {
+  "status": "unavailable",
+  "reason": "events.json missing"
+ },
+ "ball": {
+  "window_frames": 70284,
+  "detected_frames": 29390,
+  "detected_share": 0.4182,
+  "interpolated_frames": 10414,
+  "interpolated_share": 0.1482,
+  "located_share": 0.5663
+ },
+ "jitter": {
+  "definition": "frame-to-frame pitch_x/pitch_y steps of detected identified rows (consecutive frames only); speed m/s, |accel| m/s^2",
+  "steps": 1227086,
+  "speed_p50": 2.393,
+  "speed_p95": 8.604,
+  "speed_p99": 14.499,
+  "steps_over_10mps_share": 0.03243,
+  "accel_p95": 260.22
+ },
+ "interpolation": {
+  "definition": "interp_gaps.holdout: fully observed stretches of each length hidden and re-filled; error = mean distance (m) to the hidden detections per sample",
+  "seed": 0,
+  "max_samples_per_length": 150,
+  "per_gap_s": {
+   "1": {
+    "n": 150,
+    "rts_median_m": 0.146,
+    "rts_p95_m": 0.321,
+    "linear_median_m": 0.161,
+    "linear_p95_m": 0.395,
+    "rts_fallback_to_linear": 0
+   },
+   "3": {
+    "n": 150,
+    "rts_median_m": 0.343,
+    "rts_p95_m": 0.967,
+    "linear_median_m": 0.529,
+    "linear_p95_m": 1.686,
+    "rts_fallback_to_linear": 0
+   },
+   "5": {
+    "n": 150,
+    "rts_median_m": 0.548,
+    "rts_p95_m": 1.617,
+    "linear_median_m": 1.113,
+    "linear_p95_m": 3.459,
+    "rts_fallback_to_linear": 0
+   }
+  },
+  "runtime_s": 2.83
+ },
+ "slices": {
+  "definition": "box height = y2 - y1 px; crowding = other detected (non-ignored) players within 2 m on the frame; a link is bucketed by the identity's row at the frame it resumes",
+  "box_height": {
+   "<30px": {
+    "rows": 402761,
+    "speed_p95": 10.153,
+    "steps_over_10mps_share": 0.05214,
+    "link_links": 760,
+    "link_fragile_share": 0.0,
+    "link_implausible_share": 0.0461
+   },
+   "30-50px": {
+    "rows": 827421,
+    "speed_p95": 7.726,
+    "steps_over_10mps_share": 0.02288,
+    "link_links": 942,
+    "link_fragile_share": 0.0,
+    "link_implausible_share": 0.034
+   },
+   "50-80px": {
+    "rows": 11694,
+    "speed_p95": 8.086,
+    "steps_over_10mps_share": 0.03153,
+    "link_links": 16,
+    "link_fragile_share": 0.0,
+    "link_implausible_share": 0.0625
+   },
+   ">=80px": {
+    "rows": 38,
+    "speed_p95": 4.913,
+    "steps_over_10mps_share": 0.02632,
+    "link_links": 0,
+    "link_fragile_share": null,
+    "link_implausible_share": null
+   }
+  },
+  "crowding": {
+   "0": {
+    "rows": 1151188,
+    "speed_p95": 8.498,
+    "steps_over_10mps_share": 0.03108,
+    "link_links": 1226,
+    "link_fragile_share": 0.0,
+    "link_implausible_share": 0.0416
+   },
+   "1": {
+    "rows": 86348,
+    "speed_p95": 9.973,
+    "steps_over_10mps_share": 0.04959,
+    "link_links": 440,
+    "link_fragile_share": 0.0,
+    "link_implausible_share": 0.0386
+   },
+   "2+": {
+    "rows": 4378,
+    "speed_p95": 10.657,
+    "steps_over_10mps_share": 0.05762,
+    "link_links": 52,
+    "link_fragile_share": 0.0,
+    "link_implausible_share": 0.0
+   }
+  }
+ },
+ "ground_truth": {
+  "detection_pr": {
+   "status": "needs ground-truth labels (#78)"
+  },
+  "idf1": {
+   "status": "needs ground-truth labels (#78)"
+  },
+  "hota": {
+   "status": "needs ground-truth labels (#78)"
+  },
+  "pitch_position_error": {
+   "status": "needs ground-truth labels (#78)"
+  },
+  "pose_pck": {
+   "status": "needs ground-truth labels (#78)"
+  }
+ },
+ "runs": {
+  "records": [],
+  "summary": {
+   "status": "unavailable",
+   "reason": "no run records with label 'baseline-live' in benchmarks/Man_City_vs_Spurs_3725_1000MB_9b38498c/runs.jsonl"
+  }
+ },
+ "score_runtime_s": 6.37
+}

@@ -59,6 +59,24 @@ def norm(s):
     return "".join(ch for ch in str(s).lower() if ch.isalnum())
 
 
+def link_handoffs(seq, fps, vmax=8.0, min_dist_m=3.0):
+    """The hand-offs between consecutive tracklets of one identity chain
+    (identity_links.parquet rows of that identity, sorted by start). Each
+    implies a speed (exit -> entry distance / gap); > vmax over more than
+    min_dist_m is not a footballer. fragile: the link did not survive every
+    perturbed re-solve in track_identities.py. Pure - benchmark.py reuses it."""
+    out = []
+    for prev, nxt in zip(seq.iloc[:-1].itertuples(), seq.iloc[1:].itertuples()):
+        gap = max((nxt.start - prev.end) / fps, 1 / fps)
+        dist = float(np.hypot(nxt.entry_x - prev.exit_x, nxt.entry_y - prev.exit_y))
+        speed = dist / gap
+        stab = float(nxt.stability) if nxt.stability is not None else np.nan
+        out.append({"frame": int(nxt.start), "gap_s": gap, "dist_m": dist, "speed": speed,
+                    "implausible": bool(speed > vmax and dist > min_dist_m),
+                    "fragile": bool(np.isfinite(stab) and stab < 1), "stability": stab})
+    return out
+
+
 def role_separability(players, pm, step=5, min_visible=5):
     """How distinct each identity's place in the team shape is. Positions are
     taken relative to the centroid of the team's visible outfield identities
@@ -174,21 +192,18 @@ def main():
         unknown = np.diff(np.r_[f_lo - 1, fr_any, f_hi + 1]) - 1  # stretches with no row at all
         st_counts = all_status[mine_all].value_counts()
         bad, n_links = 0, 0
-        for prev, nxt in zip(seq.iloc[:-1].itertuples(), seq.iloc[1:].itertuples()):
-            gap = max((nxt.start - prev.end) / fps, 1 / fps)
-            dist = float(np.hypot(nxt.entry_x - prev.exit_x, nxt.entry_y - prev.exit_y))
-            speed = dist / gap
+        for h in link_handoffs(seq, fps, args.vmax):
+            gap, dist, speed, implausible, fragile = h["gap_s"], h["dist_m"], h["speed"], h["implausible"], h["fragile"]
             n_links += 1
-            implausible = speed > args.vmax and dist > 3.0
             bad += int(implausible)
-            fragile = bool(np.isfinite(nxt.stability) and nxt.stability < 1)
             if implausible or fragile or gap >= args.long_gap_s:
+                start, stab = h["frame"], h["stability"]
                 moments.append({
-                    "player": key, "name": info.get("name"), "frame": int(nxt.start),
-                    "video_time": f"{int(nxt.start / fps // 60):02d}:{nxt.start / fps % 60:04.1f}",
-                    "match_clock": clock_label(int(nxt.start), cfg, fps),
+                    "player": key, "name": info.get("name"), "frame": start,
+                    "video_time": f"{int(start / fps // 60):02d}:{start / fps % 60:04.1f}",
+                    "match_clock": clock_label(start, cfg, fps),
                     "gap_s": round(gap, 1), "dist_m": round(dist, 1), "implied_speed": round(speed, 1),
-                    "stability": None if not np.isfinite(nxt.stability) else round(float(nxt.stability), 2),
+                    "stability": None if not np.isfinite(stab) else round(float(stab), 2),
                     "why": ", ".join(w for w, c in (("implausible speed", implausible), ("fragile", fragile),
                                                      ("long gap", gap >= args.long_gap_s)) if c)})
         team = info["team"]
