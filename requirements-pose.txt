@@ -1,0 +1,16 @@
+# Optional: pose estimation (tools/estimate_pose.py, issue #76). Not part of
+# the verified pipeline environment.
+#
+# onnxruntime-gpu must be a CUDA 12 build. Newer wheels (1.32 checked
+# 2026-12-19) target CUDA 13, which dropped Pascal GPUs such as the GTX 1060
+# (sm_61), and they look for libcublas.so.13. 1.23.2 is verified on the 1060,
+# using the CUDA 12 runtime/cuBLAS/cuDNN that torch's nvidia-* wheels provide
+# (the tool imports torch first so they're loaded). CPU-only machines: use
+# `onnxruntime` instead.
+# On pphub these live outside the production venv:
+#   uv pip install --target /srv/football-data/pylibs/ort-cu12 --no-deps onnxruntime-gpu==1.23.2
+#   uv pip install --target /srv/football-data/pylibs/pose --no-deps rtmlib tqdm flatbuffers coloredlogs humanfriendly
+#   PYTHONPATH=/srv/football-data/pylibs/ort-cu12:/srv/football-data/pylibs/pose python tools/estimate_pose.py ...
+onnxruntime-gpu==1.23.2
+rtmlib==0.0.16
+tqdm
