@@ -998,7 +998,7 @@ def assign_by_elimination(tl, roles, fps, a, ids, window_s=120.0, max_shape=1.5,
 
 
 def fill_partial(p, tl, fps, L, W, max_gap_s=120.0, v_m_s=6.0, slack_m=2.0, min_rows=5, rounds=10,
-                 cone=False, cone_min_rows=25, cone_penalty=0.5):
+                 cone=False, cone_min_rows=25, cone_penalty=0.5, pitch_margin_m=None):
     """"We know it's him before and after, so it's him in between" for a box
     whose tracklet doesn't fit the gap whole (issue #46): a duplicate or
     neighbour tracklet that started while his own was still running, or
@@ -1026,7 +1026,11 @@ def fill_partial(p, tl, fps, L, W, max_gap_s=120.0, v_m_s=6.0, slack_m=2.0, min_
     the player's running cone from BOTH ends: within slack + v x time of
     where he was last seen and of where he is seen next. Each such run is a
     piece that could only be him or someone equally close; cost is the
-    endpoints' share of the cone, + cone_penalty so whole pieces go first."""
+    endpoints' share of the cone, + cone_penalty so whole pieces go first.
+
+    pitch_margin_m (issue #101): boxes further than this outside the lines
+    (subs warming up, staff, ball boys) are never part of a piece; a whole
+    piece with one falls back to the cone runs, which stop at the line."""
     pend_cls = {"team_a": ("team_a", "unknown", "mixed"), "team_b": ("team_b", "unknown", "mixed")}
     total = 0
     for _ in range(rounds):
@@ -1058,11 +1062,14 @@ def fill_partial(p, tl, fps, L, W, max_gap_s=120.0, v_m_s=6.0, slack_m=2.0, min_
                     if len(r) < min_rows:
                         continue
                     r = r.sort_values("frame")
+                    on_p = (np.ones(len(r), bool) if pitch_margin_m is None else
+                            (r["pitch_x"].between(-pitch_margin_m, L + pitch_margin_m)
+                             & r["pitch_y"].between(-pitch_margin_m, W + pitch_margin_m)).to_numpy())
                     f1, f2 = int(r["frame"].iat[0]), int(r["frame"].iat[-1])
                     d1 = np.hypot(r["pitch_x"].iat[0] - ext[i, 0], r["pitch_y"].iat[0] - ext[i, 1])
                     d2 = np.hypot(r["pitch_x"].iat[-1] - ent[i + 1, 0], r["pitch_y"].iat[-1] - ent[i + 1, 1])
                     t1, t2 = slack_m + v_m_s * (f1 - a0) / fps, slack_m + v_m_s * (b0 - f2) / fps
-                    if d1 <= t1 and d2 <= t2:
+                    if d1 <= t1 and d2 <= t2 and on_p.all():
                         offers.append((d1 / t1 + d2 / t2, int(k), team, (int(k), i), int(fid[c]), f1, f2))
                     elif cone and len(r) >= cone_min_rows:
                         fr_ = r["frame"].to_numpy()
@@ -1076,7 +1083,7 @@ def fill_partial(p, tl, fps, L, W, max_gap_s=120.0, v_m_s=6.0, slack_m=2.0, min_
                         dtl = np.maximum(fr_ - a0, 1) / fps
                         dtn = np.maximum(b0 - fr_, 1) / fps
                         ok = ((dl_ <= tl_) & (dn_ <= tn_) & ((dl_ < 3.0) | (dl_ <= 7.5 * dtl))
-                              & ((dn_ < 3.0) | (dn_ <= 7.5 * dtn)))
+                              & ((dn_ < 3.0) | (dn_ <= 7.5 * dtn)) & on_p)
                         # a box that jumps further than anyone runs since the last one is
                         # someone else (an id switch inside the tracklet): runs break there
                         step = np.hypot(np.diff(xy[:, 0]), np.diff(xy[:, 1]))
@@ -1313,6 +1320,8 @@ def main():
     parser.add_argument("--partial-cone", action="store_true",
                         help="fill_partial: also offer runs of a free tracklet that stay inside the player's "
                              "running cone from both ends of his gap (issue #101)")
+    parser.add_argument("--partial-pitch-margin-m", type=float, default=2.0,
+                        help="fill_partial: boxes further than this outside the lines are never used (issue #101)")
     parser.add_argument("--partial-cone-min-s", type=float, default=1.0, help="fill_partial: shortest cone piece, s")
     parser.add_argument("--partial-v", type=float, default=6.0, help="fill_partial: running speed for the reach test, m/s")
     parser.add_argument("--partial-slack-m", type=float, default=2.0, help="fill_partial: slack on the reach test, m")
@@ -1571,7 +1580,8 @@ def main():
         print(f"  gap-filled {filled} more")
     p, tl, n_pc = fill_partial(p, tl, fps, L, W, max_gap_s=a.partial_max_gap_s, v_m_s=a.partial_v,
                                slack_m=a.partial_slack_m, rounds=a.partial_rounds, cone=a.partial_cone,
-                               cone_min_rows=int(round(a.partial_cone_min_s * fps)))
+                               cone_min_rows=int(round(a.partial_cone_min_s * fps)),
+                               pitch_margin_m=a.partial_pitch_margin_m)
     print(f"  {n_pc} piece(s) of other tracklets given to the player whose gap they bridge")
 
     # 4b. names (role-inferred), then the analyst's manual anchors (issue #16)
