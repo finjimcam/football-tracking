@@ -68,6 +68,19 @@ def test_build_args_basic_and_types():
         build_args(stage, {"radius_m": "far"}, match_id="m_1")
 
 
+def test_pose_stage_registered_and_args():
+    stage = get_stage("b_pose")
+    assert stage.tool == "estimate_pose.py" and stage.heavy and stage.needs == ("tracks",)
+    assert stage.produces == ("poses",) and "poses" in matches.artifact_paths(".", "m_1")
+    assert stage.id in [s.id for s in catalog.stages_for(catalog.BROADCAST)]
+    assert build_args(stage, {"every": "5", "min_height": "30", "backend": "rtmpose-m", "limit": "100",
+                              "start_frame": "10", "end_frame": "900"}, match_id="m_1") == [
+        "--match-id", "m_1", "--every", "5", "--min-height", "30.0", "--backend", "rtmpose-m", "--limit", "100",
+        "--start-frame", "10", "--end-frame", "900"]
+    with pytest.raises(ParamError):
+        build_args(stage, {"backend": "yolo26n-pose"}, match_id="m_1")
+
+
 def test_build_args_rejects_unknown_and_bad_match_id():
     stage = get_stage("possession")
     with pytest.raises(ParamError, match="Unknown parameter"):

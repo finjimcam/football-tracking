@@ -223,3 +223,57 @@ def test_pipeline_fill_rows(root):
     assert not [q for q in mt.summary()["problems"] if q["kind"] == "lost" and q["keys"] == ["a3"]]
     lanes = mt.lanes(200, 299, 2)["lanes"]["a3"]
     assert lanes == "pa"
+
+
+def write_poses(root, every=5, frames=range(0, 100, 5)):
+    """Track 1 has a pose on every sampled frame (joint 0 at x = frame, joint 1 estimated,
+    joint 2 low score); track 2 only on frame 0."""
+    rows = []
+    for tid, fs in ((1, list(frames)), (2, [0])):
+        for f in fs:
+            for j in range(17):
+                st = "estimated" if j == 1 else "observed"
+                conf = np.nan if j == 1 else (0.1 if j == 2 else 0.9)
+                rows.append((f, f / FPS, tid, j, float(f) + j, 10.0 + j, float(f) + j, 10.0 + j, conf,
+                             j == 1, st, 40.0, "rtmpose-s"))
+    pd.DataFrame(rows, columns=["frame", "t_s", "track_id", "joint_id", "x", "y", "raw_x", "raw_y", "confidence",
+                                "is_interpolated", "status", "box_h", "backend"]).to_parquet(
+        root / ".tmp" / MID / "poses.parquet", index=False)
+    (root / ".tmp" / MID / "poses_meta.json").write_text(json.dumps({"every": every}))
+
+
+def test_frames_have_no_pose_field_without_poses(root):
+    from app.tracking import MatchTracking
+
+    mt = MatchTracking(root, MID)
+    assert not mt.summary()["has_poses"]
+    assert all("k" not in f for f in mt.frames(0, 20)["frames"])
+
+
+def test_frames_carry_poses_nearest_within_half_step(root):
+    from app.tracking import MatchTracking
+
+    write_poses(root)
+    mt = MatchTracking(root, MID)
+    assert mt.summary()["has_poses"]
+    fr = mt.frames(0, 30)["frames"]
+    k5 = fr[5]["k"]["1"]
+    assert len(k5) == 17 and k5[0] == [5.0, 10.0, 0.9, 0]
+    assert k5[1][2] is None and k5[1][3] == 1            # estimated: no score
+    assert k5[2][2] == 0.1
+    assert fr[7]["k"]["1"][0][0] == 5.0                  # 2 frames from the sample at 5: nearest
+    assert fr[8]["k"]["1"][0][0] == 10.0                 # nearer to 10
+    assert "2" in fr[2]["k"] and "2" not in fr[3].get("k", {})   # only within +-2 of frame 0
+
+
+def test_frames_api_pose_field(root):
+    from fastapi.testclient import TestClient
+
+    from app.jobs import JobRunner
+    from app.server import create_app
+
+    write_poses(root)
+    c = TestClient(create_app(root, runner=JobRunner(root, nice_heavy=False)))
+    assert c.get(f"/api/matches/{MID}/tracking").json()["has_poses"]
+    fr = c.get(f"/api/matches/{MID}/tracking/frames", params={"start": 10, "end": 12}).json()["frames"]
+    assert fr[0]["k"]["1"][0][:2] == [10.0, 10.0]
