@@ -1,0 +1,259 @@
+# Stopframe roadmap: local AI football analysis (epic #73)
+
+This is the working record for epic #73: where the system stands, what limits it,
+the order of work, the decisions made, and every experiment with its result.
+Update it whenever a sub-issue lands or an experiment finishes. A finding goes
+here only with numbers or an explicit "not measured".
+
+Last full audit: 2026-12-19 (#74).
+
+---
+
+## 1. Architecture as it stands
+
+### 1.1 Two pipelines, one contract
+
+Each stage is a script in `tools/`. It reads the files the previous stage wrote
+and writes its own, so any stage can be re-run or replaced alone. The Stopframe
+app (`app/`) runs the same scripts as background jobs. Stage definitions are in
+`app/catalog.py`.
+
+**Broadcast / tactical-camera pipeline** (`workflows/track_identities.md`). This
+is the one used for Man City v Spurs and Korea v Czechia:
+
+| Step | Stage | Script | Lane | Needs → produces |
+|---|---|---|---|---|
+| 1 | Detect | `detect_frames.py` | GPU (heavy) | meta → `detections.parquet` |
+| 2 | Calibrate (auto) | `calibrate_auto.py` | CPU | meta, calibration seed → `frame_homographies.npz` |
+| 3 | Track identities | `track_identities.py` | CPU | detections, homographies → `tracks.parquet`, `team_map.json`, `player_map.json`, `identity_links.parquet` |
+| 4 | Track ball | `track_ball.py` | light | tracks → `ball_track.parquet` (+ rewrites ball rows of tracks) |
+| 5 | Possession / events | `compute_possession.py`, `detect_events.py` | light | tracks, team_map, ball → `possession*.{json,parquet}`, `events.{json,parquet}` |
+| 6–12 | Physical, clips, verify, compare, positions, renders, exports, report | various | mixed | read tracks (+ the above) |
+
+**Report pipeline** (`workflows/generate_match_report.md`, older, for handheld or
+Veo-style footage): `run_tracking.py` (YOLO + BoT-SORT) → `stitch_tracks.py` →
+`assign_teams.py` → manual calibration / roster → `assign_identities.py` → the
+same downstream stages.
+
+### 1.2 File contracts (the parts the epic must not break)
+
+| File | Producer | Key content |
+|---|---|---|
+| `.tmp/<id>/meta.json` | `ingest_video.py` | video path, fps, frame_count, width, height |
+| `detections.parquet` | `detect_frames.py` | frame, t_s, class (player\|ball), x1..y2, foot_x, foot_y, conf, shirt/shorts Lab colour. Chunked and resumable (`detections/chunk_*.parquet`) |
+| `frame_homographies.npz` | `calibrate_auto.py` | frames, H, status (0 snapped, 1 flow, 2 re-acquired, 3 lost) |
+| `tracks.parquet` | `track_identities.py` (or `run_tracking.py`) | frame, t_s, track_id, class, x1..y2, foot_x, foot_y, conf (+ broadcast: identity, kit, pitch_x/y, tracklet, p_team_a, status) |
+| `team_map.json` / `player_map.json` | `track_identities.py` | team per track; track→player, ignored_tracks, link stability, manual anchors |
+| `config/<id>_track_edits.json` | Stopframe Tracking tab | hand fixes, applied on every `_common.load_tracks()` |
+| `config/<id>_identity_anchors.json` | Lines/Tracking tab, calibration clips | named boxes {team, number, name, frame, box, track_id} |
+| `config/<id>_reference.json` | by hand | Opta stats, lineups, timestamped first-half events |
+
+**Track id scheme:** team A 1–11 (1 = GK), team B 101–111 (101 = GK), others
+10000 + tracklet, ball −1. Edit-created ids start at 700000 and 900000.
+
+**Manual edits:** `load_tracks()` applies them by default. Tools that *rewrite*
+`tracks.parquet` must read the raw file. Today they all use `pd.read_parquet`
+directly, not `load_tracks(edits=False)`; nothing calls `edits=False`. A new
+stage that rewrites tracks must do the same, or fixes get baked in.
+
+### 1.3 Where new models plug in
+
+| Epic item | Insertion point | Contract to honour |
+|---|---|---|
+| Better person / ball detector (#81, #85) | `detect_frames.py --weights`. A non-Ultralytics model needs an adapter that writes the same `detections.parquet` columns | detections schema, incl. kit colour columns |
+| Alternative tracklet builder (#83) | `track_identities.build_tracklets()` (or a precomputed `tracklets_cache.parquet` with `--reuse-tracklets`) | tracklet table the linker reads |
+| Appearance re-ID (#82) | Extra term in `link_edges()` cost (plain flow) and in `shape_costs()` (anchored ILP, `link_anchored()`) | existing flow / ILP stays; flag-gated |
+| Ball trajectory (#85) | `track_ball.py` candidate filter + per-frame pick | `ball_track.parquet`, ball rows of tracks |
+| Pose (#76, #79) | New stage after step 3: reads `load_tracks()` boxes (edits applied), writes `poses.parquet` | must not touch tracks; new artifact key |
+| Event classifier (#7) | Next to the rules in `detect_events.py` | `events.parquet` |
+| Local AI (#88) | New optional layer that reads finished artifacts only | nothing downstream depends on it |
+
+**Adding a stage to Stopframe:** one `Stage(...)` entry in `app/catalog.py`. List
+every CLI flag as a `Param`: `build_args` rejects undeclared keys. Add a new key
+in `app/matches.py:artifact_paths` for each new output, and in `DOWNLOADABLE` if
+it should be downloadable. Jobs run as `python -u tools/<script>` from the repo
+root. `heavy=True` puts the job in the GPU lane and `cpu_heavy=True` in the CPU
+lane; both get `nice`/`ionice` and wait while the media-busy check says
+something is playing. Progress bars come from `PROGRESS done/total` lines
+(`_common.Progress`). Stage status is blocked, done or stale, judged by file
+times.
+
+**Skeleton overlay:** the Tracking tab reads boxes from
+`GET /api/matches/{id}/tracking/frames` (`app/tracking.py:frames()`) and draws an
+SVG over the frame in `app/static/tracking.js:draw()`, whose viewBox is native
+video pixels. A pose overlay is an extra per-frame field there plus a polyline
+block in `draw()`.
+
+---
+
+## 2. Measured state (last recorded numbers)
+
+These come from different dates and pipeline versions. #75 re-measures all of
+them in one run, on one code version, as the baseline.
+
+**Man City v Spurs, first half (70,284 frames, 22 players):**
+
+| Measure | Value | When / source |
+|---|---|---|
+| Calibration locked | 70,284 / 70,284 frames | 2026-11-03, workflow |
+| Player-frames from real detections | 80.3% (+3.1 filled by #47) | 2026-11-25, #51 |
+| Detected coverage after the #48 duel linker | 84.1% | 2026-11-25, #48 |
+| Link stability under perturbation | City 70.5%, Spurs 62.2% (later runs 0.70 / 0.62; overlap-25 variant 0.81 / 0.81) | workflow; #35 runs |
+| Possession, City | 60.7% (base ball) → 65% held-out with fine-tuned ball (Opta 71.2% full match) | workflow; #7 |
+| Opta events with agreeing possession | 18 / 23 | workflow |
+| Shots found | 4 / 13 | #7 |
+| Turnovers matched | 72 / 76 | #7 |
+| Ball located (detected) | 44.6% base, 48.1% fine-tuned (held-out minutes 35–47) | #7 |
+| Short-gap fill error (Kalman/RTS) | p95 0.96 m at 3 s (straight line 1.76 m) | #47 |
+| Formation-vote position of a hidden player | median 1.2 m (5 s hidden), 3.1 m (20 s), 5.7 m (60 s) | #51 |
+| Detection runtime | ~55 min/half on the laptop iGPU (36 ms/frame OpenVINO); pphub GTX 1060 not yet benchmarked for detection | workflow |
+| Ball fine-tune training | batch 4 at 1280: 3.6 GB VRAM, 41 min on the 1060. Batch 8 needs 5.9 GB (too much) | workflow |
+
+**Korea v Czechia:** tracked both halves with substitutions (#56). No
+benchmark numbers recorded yet.
+
+### 2.1 Where accuracy is lost: biggest first (#51, Man City H1)
+
+Of the 19.7% of player-frames without a real detection:
+
+| Cause | % of all player-frames | Fixable by |
+|---|---|---|
+| **Linker miss:** player detected in their own kit, in view, not linked | **8.9** | **the existing linker:** partial-tracklet links (≈4.6), cost-term review (≈3.9) |
+| Off camera (mostly keepers) | 3.6 | nothing visual; estimate only |
+| No box near the estimated spot | 3.5 | detector (fine-tune), part estimate error |
+| Merged / occluded in another player's box | 1.0 | duel filler (#48), pose (#84) maybe |
+| Dropped by tracker (conf < 0.15) | 0.9 | `--min-conf 0.10` (≈0.5 points, cheap) |
+| Edge of view | 0.7 | — |
+| Tracklet split / never joined | 0.8 | tracklet builder (#83) |
+| Kit unclear / wrong | 0.2 | re-ID (#82) |
+
+**The main audit finding:** the biggest single loss is in identity *linking*, not
+detection. Up to ≈8.5 points can be won back inside `track_identities.py`, with
+no new model. That is cheaper and more certain than any model swap, and it
+points the epic's tracking phase at #82/#83 plus linker work before a detector
+change (#81).
+
+### 2.2 Known limits
+
+- **Long-term identity drift:** chains swap among rotating players over
+  minutes. Calibration clips plus the anchored ILP (#46) fix this where names
+  exist. Without anchors, names are role-inferred and only indicative.
+- **Ball at goals:** the ball in the net or goal mouth is missed and a false ball
+  wins. Shots: 4/13. A lofted ball projects long (ground assumption).
+- **Keepers:** off camera most of the time on a ball-following camera (Ederson
+  87% missing).
+- **Event classifier:** only 23 Opta events in H1, too few to train on (#7 is
+  waiting on the owner's decision).
+- **Head/skin appearance cue:** tried and rejected. At ~30 px the head reads as
+  shirt colour (workflow). Re-ID (#82) must prove itself on these pixel sizes.
+
+---
+
+## 3. Verification and benchmark tooling (today)
+
+| Tool | Measures | Output |
+|---|---|---|
+| `verify_tracking.py` | per-player coverage, implausible hand-offs (> vmax), link stability, kit consistency, role separability; possession at Opta event windows; named player nearest the ball | `verification.json`, `outputs/verification/<id>/*.csv`, contact sheets |
+| `compare_reference_stats.py` | possession, field tilt, distance, event checks vs published stats | `outputs/stats/<id>_vs_reference.csv` |
+| `gap_status.py` | coverage shares by status (detected / interpolated / absorbed / unknown), gap lengths | `gap_status.json`, `gaps.parquet` |
+| `detect_events.py` | shot / goal recall vs Opta, pass share | `events.json` |
+| `contact_swaps.py` | identity swaps on a fixed contact set, comparable across runs | stdout / JSON |
+| `interp_gaps.py` | hold-out fill error | in tests / reports |
+
+**Gaps the epic needs closed (#75, #78):**
+- No single command, and no committed, comparable result file per run.
+- No runtime or VRAM recording.
+- No ground truth for detection P/R, IDF1/HOTA, pitch-position error or pose
+  PCK. The only hand-made identity truth is the sparse identity anchors
+  (~62 for Man City) and the calibration-clip names.
+- No tests for `verify_tracking.main` or `compare_reference_stats.py`.
+
+---
+
+## 4. Environment and hardware (pphub, 2026-12-19)
+
+| Item | State |
+|---|---|
+| GPU | GTX 1060 6 GB, compute 6.1 (Pascal), driver 580 |
+| VRAM already used | ~1.9 GB permanently by the voice bot's Whisper large-v3 (int8). Kodi takes more while playing. **Budget for our jobs: ~3.5 GB** and keep ≥700 MB free |
+| Python env | `.venv`: Python 3.12, torch 2.14.1+cu126, ultralytics 8.4.202 |
+| Pins | `requirements.txt` pins torch 2.12.1 / ultralytics 8.4.89 (verified 2026-11-03 on 3.13): **the venv has drifted from the pins**. Re-pin once #75's baseline is recorded on the venv versions |
+| Not installed | onnxruntime, rtmlib, mmpose, TensorRT, boxmot |
+| Pascal caveats | FP16 runs, but Pascal consumer cards have no fast FP16 path: expect little speed-up. Recent TensorRT releases have dropped Pascal; confirm before planning on it (#87) |
+| Data disk | `/srv/football-data` 15 GB cap (9.2 GB free on 2026-12-19) |
+| Decoding | OpenCV `VideoCapture`. Random access by `CAP_PROP_POS_FRAMES` seek. PyAV only for writing |
+
+---
+
+## 5. Backlog (sub-issues of #73)
+
+Priority order. Fin approves sub-issues (`approved` label) before they're worked
+unattended. The model tier says who should do the work: routine work goes to
+Sonnet workers; **Fable** marks research and modelling that should be escalated
+rather than attempted with a weaker approach.
+
+| # | Phase | Priority | Item | Depends on | Tier |
+|---|---|---|---|---|---|
+| #74 | 1 | Critical | This audit + roadmap | — | Opus |
+| #75 | 1 | Critical | Baseline benchmark harness | #74 | Opus |
+| #76 | 1 | High | Pose proof of concept (RTMPose-s/m vs YOLO26n-pose) | #75 | Opus → #80 |
+| #77 | 1 | Medium | Licensing review | — | Sonnet/Opus |
+| #78 | 1–2 | Critical | Ground-truth labels + held-out footage (needs Fin's time) | #75 | Opus + Fin |
+| #79 | 2 | High | Pose stage for production + skeleton overlay | #76 | Sonnet |
+| #80 | 2 | Medium | Pose accuracy on ~40 px players | #76, #78 | Fable |
+| #81 | 2 | High | Detector upgrades + football fine-tune | #75, #78 | Opus / Fable |
+| #82 | 2 | High | Re-ID embeddings in global linking | #75 | Fable |
+| #83 | 2 | Medium | Alternative tracklet builders | #75 | Opus |
+| #84 | 2 | Medium | Pose-assisted ground positioning | #79, #75 | Opus |
+| #85 | 2 | High | Ball detector + trajectory (relates to #7) | #75, #78 | Fable |
+| #86 | 2 | Medium | Calibration / camera-motion robustness | #75 | Fable |
+| #87 | 2 | Medium | Hardware probe, presets, adaptive batch | #75, #76 | Sonnet |
+| #88 | 3 | Medium | Local AI inference layer (off by default) | tracking | Opus / Fable |
+| #89 | 3 | Medium | Local VLM/LLM model choice | #88 | Fable |
+| #90 | 4 | Med–long | Tactical metrics layer | #75, #79 | Fable |
+| #91 | 4 | Long | NL tactical Q&A with evidence | #88, #90 | Fable |
+| #92 | 5 | Long | Continuous improvement / active learning | #75, #78 | Fable |
+| #93 | 3–4 | Medium | Stopframe UI controls | #79, #87, #88 | Sonnet |
+
+**Recommended addition from this audit** (not yet an issue; proposed to Fin on
+#74): *linker recovery from #51*. Partial-tracklet links where a chain overlaps
+a duplicate, plus a review of the cost terms that reject clean no-overlap
+tracklets. It's worth up to ≈8.5 points of coverage with no new model, so it
+should come before #81–#83.
+
+---
+
+## 6. Decisions log
+
+| Date | Decision | Why |
+|---|---|---|
+| 2026-11-03 | Detect once and cache; everything downstream re-runs from artifacts | Detection is the only expensive step |
+| 2026-11-25 | NMS-free detector head is the default (#49) | ~45% fewer fragments on the duel window |
+| 2026-11-25 | Calibration clips + anchored ILP for named identities (#46) | the plain flow swapped most players between clips |
+| 2026-12-19 | Epic #73 runs as a parent issue with sub-issues; nothing becomes default without a #75 benchmark win | epic instructions |
+| 2026-12-19 | Pose PoC uses ONNX backends (rtmlib/onnxruntime) rather than full MMPose | avoids building mmcv against torch 2.14 / Pascal; to confirm in #76 |
+
+## 7. Experiment log
+
+One line per experiment: what, where (scratch path), result, kept or dropped.
+
+| Date | Issue | Experiment | Result | Kept? |
+|---|---|---|---|---|
+| 2026-11-03 | — | Head skin/hair tone as identity cue | at ~30 px the head reads as shirt colour | dropped |
+| 2026-11-03 | — | Role weights 0 / 0.5 / 2.5 / 4 | baseline 1.5 best; noisy landscape | 1.5 kept |
+| 2026-11-04 | #35 | Linker variants (kit-split-other, contact cuts, overlap 25/50) | overlap 25: stability 0.81/0.81, coverage 0.894 vs 0.838, but more swaps on the fixed contact set (A 15/90 vs 11/87) | opt-in flags only |
+| 2026-11-25 | #47 | Kalman/RTS fill ≤3 s; duel fill ≤10 s | p95 0.96 m at 3 s; 9/10 duel fills right | kept |
+| 2026-11-25 | #48 | Duel-partner linking | coverage 83.5 → 84.1%, unidentified tracks 794 → 768 | kept |
+| 2026-11-25 | #51 | Loss breakdown by cause | §2.1 | — |
+| 2026-11 | #7 | Ball fine-tune on pseudo-labels (yolo26n, 8 epochs, batch 4) | held-out +17% ball-near-player, City possession 58 → 65%; val ball mAP50 0.70 (pseudo-labels, so optimistic) | weights at `runs/ballft/v1`, not default (needs Fin) |
+
+## 8. Open research questions
+
+- Is pose on 25–40 px players good enough to measure anything (orientation,
+  ankle position), or only to look plausible? (#76 → #80; needs #78's labels)
+- Does an appearance embedding separate same-kit players at these sizes,
+  when head tone did not? (#82)
+- What does a GTX 1060 with ~3.5 GB free actually sustain for detection plus
+  pose per half? (#75/#76/#87)
+- How much held-out footage with Opta events exists for testing without
+  overfitting to Man City v Spurs? (#78)
