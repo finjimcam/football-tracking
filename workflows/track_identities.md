@@ -374,6 +374,21 @@ python tools/cut_phase_clips.py --match-id <id> --team team_a --shape-selection 
   it, 47 at w 10 (43 at w 1), with fewer implausible hand-offs (60 -> 47-51)
   but ~1.5 pp less detected. With #101's path fill: 48/62. Not yet run per
   period by track_periods.py.
+- **Pose ground point** (issue #84, EXPERIMENTAL, off by default
+  `--pose-ground`): `tools/pose_ground.py` turns `poses.parquet`
+  (`tools/estimate_pose.py`) into `pose_ground.parquet`, a foot point from
+  the mean of both ankles (score >= 0.3, plausible: in the lower box, below
+  the hips; else the box bottom-centre stays), dropped 0.12 x box height,
+  with the ankle offset interpolated between pose samples <= 10 frames apart.
+  `track_identities.py --pose-ground <file>` rewrites foot_x/foot_y and
+  pitch_x/pitch_y of matching boxes (same columns; with `--reuse-tracklets`
+  only positions change). Man City, proxy measures (no ground truth until
+  #78): on rows that have a pose, high-frequency noise -8% and accel p95 -6%
+  vs the box point, about what plain smoothing of the box point gives; on
+  whole tracks (pose on ~33-41% of rows) it is WORSE (+4% noise) because the
+  point steps where pose coverage starts and stops; truncated boxes (feet
+  off-frame) get no ankles (18% plausible); merged duel boxes are skipped by
+  the pose stage. Not recommended; see docs/roadmap.md section 7.
 - **Path fill** (`--partial-cone`, issue #101, on by default): a free
   tracklet in a player's kit often changes person partway in a cluster, so
   its in-gap part ends nowhere near where he is next seen and the gap-piece

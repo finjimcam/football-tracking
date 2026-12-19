@@ -74,6 +74,7 @@ from identity_anchors import anchors_path, load_anchors  # noqa: E402
 from identity_anchors import apply as apply_anchors  # noqa: E402
 from identity_anchors import resolve as resolve_anchors  # noqa: E402
 from identity_anchors import split_conflicts, team_pins  # noqa: E402
+from pose_ground import apply_pose_ground  # noqa: E402
 
 TEAMS = ("team_a", "team_b")
 KIT_LABELS = ("team_a", "team_b", "gk_a", "gk_b", "official")
@@ -1380,6 +1381,11 @@ def main():
     parser.add_argument("--reid-cap-s", type=float, default=20.0, help="Cap on the tracklet length the re-ID cost scales with, s")
     parser.add_argument("--dump-link-graph", default=None, metavar="DIR",
                         help="Write each team's linking input (tracklets, pins, partners) to DIR (diagnosis)")
+    parser.add_argument("--pose-ground", default=None, metavar="PARQUET",
+                        help="EXPERIMENTAL (issue #84, off by default): pose_ground.parquet from tools/pose_ground.py; "
+                             "matching boxes take the ankle-keypoint foot point instead of the box bottom-centre "
+                             "for foot_x/foot_y and pitch_x/pitch_y. With --reuse-tracklets the cached tracklets "
+                             "keep their membership and only the positions change")
     parser.add_argument("--reuse-tracklets", action="store_true",
                         help="Reuse tracklets_cache.parquet from the last run: re-run only linking + outputs "
                              "(for tuning the linker in minutes instead of ~15)")
@@ -1409,10 +1415,18 @@ def main():
     det = det[(det["frame"] >= f_lo) & (det["frame"] <= f_hi)].reset_index(drop=True)
     balls = det[det["class"] == "ball"].copy()
     cache_p, cache_tl = mdir / "tracklets_cache.parquet", mdir / "tracklets_summary.parquet"
+    pose_ground = pd.read_parquet(a.pose_ground) if a.pose_ground else None
     if a.reuse_tracklets and cache_p.exists() and cache_tl.exists():
         # Linking experiments: skip the ~10-minute tracking passes.
         p, tl = pd.read_parquet(cache_p), pd.read_parquet(cache_tl)
         print(f"[{a.match_id}] reusing cached tracklets ({len(tl)} tracklets, {len(p)} detections)")
+        if pose_ground is not None:
+            p, n_pg = apply_pose_ground(p, pose_ground, calib)
+            ended = dict(zip(tl["tracklet"], tl["ended"]))
+            tl = summarize(p, fps, L, W)  # entry/exit positions and velocities move with the points
+            tl["ended"] = tl["tracklet"].map(ended)
+            print(f"  pose ground point (issue #84): {n_pg} detections ({n_pg / max(len(p), 1):.1%}) re-projected "
+                  f"from ankle keypoints")
     else:
         p = det[det["class"] == "player"]
         wide = wide_frames(p, a.wide_ratio)
@@ -1426,6 +1440,10 @@ def main():
         print(f"[{a.match_id}] dropped {n_before - len(p)} duplicate person boxes "
               f"({(n_before - len(p)) / n_before:.1%})")
         p, _ = apply_calibration(p, calib)
+        if pose_ground is not None:
+            p, n_pg = apply_pose_ground(p, pose_ground, calib)
+            print(f"  pose ground point (issue #84): {n_pg} detections ({n_pg / max(len(p), 1):.1%}) re-projected "
+                  f"from ankle keypoints")
         colour = kit_colour(p, extra=set(kits))
         p["kit"] = [kits.get(c, "unknown") for c in colour]
         p = p[p["pitch_x"].between(-8, L + 8) & p["pitch_y"].between(-8, W + 8)].reset_index(drop=True)

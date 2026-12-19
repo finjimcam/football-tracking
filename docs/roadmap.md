@@ -65,6 +65,7 @@ stage that rewrites tracks must do the same, or fixes get baked in.
 | Appearance re-ID (#82) | Extra term in `link_edges()` cost (plain flow) and in `shape_costs()` (anchored ILP, `link_anchored()`) | existing flow / ILP stays; flag-gated |
 | Ball trajectory (#85) | `track_ball.py` candidate filter + per-frame pick | `ball_track.parquet`, ball rows of tracks |
 | Pose (#76, #79) | New stage after step 3: reads `load_tracks()` boxes (edits applied), writes `poses.parquet` | must not touch tracks; new artifact key |
+| Pose ground point (#84) | `tools/pose_ground.py` → `pose_ground.parquet`; `track_identities.py --pose-ground` (off by default) | same tracks columns; boxes untouched |
 | Event classifier (#7) | Next to the rules in `detect_events.py` | `events.parquet` |
 | Local AI (#88) | New optional layer that reads finished artifacts only | nothing downstream depends on it |
 
@@ -252,6 +253,7 @@ One line per experiment: what, where (scratch path), result, kept or dropped.
 | 2026-12-19 | #82 | OSNet-AIN re-ID, team-centred, per-player cost in the anchored ILP (`tmp-exp/reid82`) | same-team rank-1 across clips 60% (chance 9%); held-out names 42 → 47/62 (w 10), 43 (w 1); w 10 costs ~1.5 pp detected | opt-in |
 | 2026-12-19 | #101 | Linking-gap metric; path fill (reach cone, breaks at jumps, 8 m/s-consistent); team-shape bridging (`tmp-exp/gap101`) | Man City outfield detected 87.0 → 91.5%, has a position 90.7 → 99.5%, gap 6.8 → 2.2%, names 45/62; Korea outfield detected 79.4 → 83.6%, has a position 84.1 → 97.3%. First cone version tripled implausible hand-offs (2 m slack at short gaps); fixed | kept, default on |
 | 2026-12-19 | #101 | Bridging error by gap length (hide real detections) | straight line 2.7/5.2/5.2 m vs team shape 1.8/2.2/3.0 m at 10/20/30 s | team shape > 5 s |
+| 2026-12-19 | #84 | Ankle-keypoint ground point vs box bottom-centre (`tmp-exp/pose84`, `eval_jitter.py`): RTMPose-s on the cached tracklet boxes, 60 s every frame (f30000-31499) + 30 s truncation window + half every 5th | plausible both-ankle point on 87% (w1) / 36% (w2) of posed boxes; truncated boxes 18%. Pose rows: HF noise 0.122 → 0.113 m, accel p95 199 → 188 m/s² (every-5 emulation), but a box-smoothing placebo gives 0.116-0.105 / 195; every frame unsmoothed ankle is worse (accel p95 184 → 233). Whole tracks (box where no pose): HF 0.140 → 0.146 m (drop 0.12), 0.160 (drop 0.04). Duel cues: torso facing flips 5.6% of consecutive frames, duel boxes merged → no rule | flag only (`--pose-ground`), not default |
 | 2026-11 | #7 | Ball fine-tune on pseudo-labels (yolo26n, 8 epochs, batch 4) | held-out +17% ball-near-player, City possession 58 → 65%; val ball mAP50 0.70 (pseudo-labels, so optimistic) | weights at `runs/ballft/v1`, not default (needs Fin) |
 
 ## 8. Open research questions
