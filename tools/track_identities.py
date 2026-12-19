@@ -997,7 +997,7 @@ def assign_by_elimination(tl, roles, fps, a, ids, window_s=120.0, max_shape=1.5,
     return done
 
 
-def fill_partial(p, tl, fps, L, W, max_gap_s=10.0, v_m_s=7.0, slack_m=3.0, min_rows=5, rounds=3):
+def fill_partial(p, tl, fps, L, W, max_gap_s=120.0, v_m_s=6.0, slack_m=2.0, min_rows=5, rounds=10):
     """"We know it's him before and after, so it's him in between" for a box
     whose tracklet doesn't fit the gap whole (issue #46): a duplicate or
     neighbour tracklet that started while his own was still running, or
@@ -1006,7 +1006,17 @@ def fill_partial(p, tl, fps, L, W, max_gap_s=10.0, v_m_s=7.0, slack_m=3.0, min_r
     becomes a new tracklet of his, when its first box is within running
     reach of where he was last seen and its last box within reach of where
     he is seen next. Lowest-cost pieces first; a gap takes one piece per
-    round. Returns (p, tl, pieces)."""
+    round. Returns (p, tl, pieces).
+
+    Issue #94: most of the player-frames left unlinked (Man City H1) sat in
+    long tracklets that overlap every player's chain somewhere, so no chain
+    could take them whole. Gaps of up to 120 s are now filled, over up to 10
+    rounds (each piece splits a gap, and the next round fills what's left);
+    the reach test is 6 m/s + 2 m (it was 7 m/s + 3 m, looser than the 8 m/s
+    plausibility check, so pieces taken right after a sighting could imply a
+    sprint no footballer makes). Benchmarked: detected share 80.7% -> 83.1%,
+    implausible hand-offs 75 -> 60, all 62 anchors kept; with the middle
+    calibration clip held out, held-out names 12/20 -> 11/20 (noise)."""
     pend_cls = {"team_a": ("team_a", "unknown", "mixed"), "team_b": ("team_b", "unknown", "mixed")}
     total = 0
     for _ in range(rounds):
@@ -1262,6 +1272,13 @@ def main():
                         help="Fill duel (absorbed) gaps up to this long along the partner's path (duel_gaps.py)")
     parser.add_argument("--linear-fill", action="store_true",
                         help="Old straight-line fill for every gap kind instead of the smoother / duel filler")
+    parser.add_argument("--partial-max-gap-s", type=float, default=120.0,
+                        help="fill_partial: longest player gap a piece of another tracklet may fill (issue #94)")
+    parser.add_argument("--partial-rounds", type=int, default=10, help="fill_partial: rounds (one piece per gap per round)")
+    parser.add_argument("--partial-v", type=float, default=6.0, help="fill_partial: running speed for the reach test, m/s")
+    parser.add_argument("--partial-slack-m", type=float, default=2.0, help="fill_partial: slack on the reach test, m")
+    parser.add_argument("--dump-link-graph", default=None, metavar="DIR",
+                        help="Write each team's linking input (tracklets, pins, partners) to DIR (diagnosis)")
     parser.add_argument("--reuse-tracklets", action="store_true",
                         help="Reuse tracklets_cache.parquet from the last run: re-run only linking + outputs "
                              "(for tuning the linker in minutes instead of ~15)")
@@ -1436,6 +1453,14 @@ def main():
                                   same_kit=set(tl.loc[tl["cls"].isin(own), "tracklet"]), crowd_m=a.duel_crowd_m)
                     if a.duel_sigma_m > 0 else {})
         jobs[team] = (base, sel, pins, dropped, numbers, partners)
+        if a.dump_link_graph:  # issue #94: the graph the linker sees, for offline diagnosis
+            import pickle
+            from pathlib import Path as _P
+            _d = _P(a.dump_link_graph)
+            _d.mkdir(parents=True, exist_ok=True)
+            with open(_d / f"link_graph_{team}.pkl", "wb") as fh:
+                pickle.dump({"sel": sel, "pins": pins, "numbers": numbers, "partners": partners,
+                             "window": (f_lo, f_hi), "fps": fps, "args": vars(a)}, fh)
         team_roles[team] = roles
     solved = {}
     todo = {t: j for t, j in jobs.items() if j[2] and a.anchor_solve}
@@ -1505,7 +1530,8 @@ def main():
     if anchored:
         filled = fill_gaps(tl, fps)
         print(f"  gap-filled {filled} more")
-    p, tl, n_pc = fill_partial(p, tl, fps, L, W)
+    p, tl, n_pc = fill_partial(p, tl, fps, L, W, max_gap_s=a.partial_max_gap_s, v_m_s=a.partial_v,
+                               slack_m=a.partial_slack_m, rounds=a.partial_rounds)
     print(f"  {n_pc} piece(s) of other tracklets given to the player whose gap they bridge")
 
     # 4b. names (role-inferred), then the analyst's manual anchors (issue #16)
