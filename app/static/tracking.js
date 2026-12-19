@@ -107,7 +107,7 @@ export async function viewTracking(view, parts, params, ui) {
     cur: clamp(+params.get('f') || (firstOpen ? firstOpen.frame : sum.start)),
     sel: params.get('sel') && byKey[params.get('sel')] ? params.get('sel') : (firstOpen && firstOpen.keys[0]) || null,
     playing: false, tool: 'select', drawFor: null, drawProblem: null, pending: null, drag: null, swapFirst: null, scope: 'here',
-    showBoxes: true, showNames: true, showTrails: false, showOthers: true,
+    showBoxes: true, showNames: true, showTrails: false, showOthers: true, showSkel: false, skelMin: 0.3,
     winLen: 120, win: null, lanes: null, filter: 'open', busy: false,
   };
 
@@ -120,11 +120,19 @@ export async function viewTracking(view, parts, params, ui) {
   const clockChip = h('div', { class: 'trk-clock mono' });
   const toggleBtns = {};
   const toggles = h('div', { class: 'trk-toggles', role: 'group', 'aria-label': 'Overlays' },
-    [['showBoxes', 'Boxes'], ['showNames', 'Names'], ['showTrails', 'All trails'], ['showOthers', 'Unlabelled']].map(([k, t]) => {
+    [['showBoxes', 'Boxes'], ['showNames', 'Names'], ['showTrails', 'All trails'], ['showOthers', 'Unlabelled'],
+      ...(sum.has_poses ? [['showSkel', 'Skeletons']] : [])].map(([k, t]) => {
       toggleBtns[k] = h('button', { type: 'button', class: 'trk-toggle', 'aria-pressed': String(st[k]),
         onclick: () => { st[k] = !st[k]; toggleBtns[k].setAttribute('aria-pressed', String(st[k])); draw(); } }, t);
       return toggleBtns[k];
     }));
+  // Skeletons (poses.parquet, #79): joints scoring below this are hidden
+  const skelVal = h('span', { class: 'mono' }, st.skelMin.toFixed(2));
+  const skelSlider = h('label', { class: 'trk-toggle trk-minscore', hidden: true, title: 'Hide joints scoring below this' }, 'Min score ',
+    h('input', { type: 'range', min: 0, max: 1, step: 0.05, value: st.skelMin, 'aria-label': 'Skeleton minimum joint score',
+      style: 'width:80px;accent-color:var(--accent);vertical-align:middle',
+      oninput: (e) => { st.skelMin = +e.target.value; skelVal.textContent = st.skelMin.toFixed(2); draw(); } }), ' ', skelVal);
+  toggles.append(skelSlider);
   const stage = h('div', { class: 'lines-stage', style: `aspect-ratio:${W}/${H}` }, img, overlay, toggles, frameChip, clockChip);
 
   const btn = (label_, aria, fn, cls) => h('button', { type: 'button', class: 'btn small ' + (cls || ''), 'aria-label': aria, onclick: fn }, label_);
@@ -467,6 +475,7 @@ export async function viewTracking(view, parts, params, ui) {
           'stroke-linejoin': 'round', 'stroke-linecap': 'round' }));
       }
     }
+    drawSkeletons(r);
     const prob = currentProblem();
     const warn = new Set(prob && prob.kind === 'swap' ? prob.keys : []);
     if (r && st.showBoxes) {
@@ -516,6 +525,31 @@ export async function viewTracking(view, parts, params, ui) {
     drawLanes();
     drawProblems();
     drawEdits();
+  }
+
+  // COCO-17 limbs between joint indices
+  const LIMBS = [[15, 13], [13, 11], [16, 14], [14, 12], [11, 12], [5, 11], [6, 12], [5, 6], [5, 7], [6, 8], [7, 9], [8, 10],
+    [1, 2], [0, 1], [0, 2], [1, 3], [2, 4], [3, 5], [4, 6]];
+  // r.k = {track_id: 17 x [x, y, conf, code]}, code 0 observed / 1 estimated / 2 missing. Joints below the min score are
+  // hidden; estimated ones (interpolated, no score) are dashed and dimmer.
+  function drawSkeletons(r) {
+    skelSlider.hidden = !st.showSkel;
+    if (!st.showSkel || !r || !r.k) return;
+    const ok = (j) => j && j[0] != null && j[3] !== 2 && (j[3] === 1 || (j[2] != null && j[2] >= st.skelMin));
+    for (const [tid, kp] of Object.entries(r.k)) {
+      const key = keyOfTid[tid];
+      const c = key === st.sel ? SEL : pColor(byKey[key]);
+      for (const [a, b] of LIMBS) {
+        if (!ok(kp[a]) || !ok(kp[b])) continue;
+        const est = kp[a][3] === 1 || kp[b][3] === 1;
+        overlay.append(svg('line', { x1: kp[a][0], y1: kp[a][1], x2: kp[b][0], y2: kp[b][1], stroke: c, 'stroke-width': 2,
+          'stroke-opacity': est ? 0.45 : 0.9, 'stroke-dasharray': est ? '3 3' : null, 'stroke-linecap': 'round' }));
+      }
+      for (const j of kp) {
+        if (!ok(j)) continue;
+        overlay.append(svg('circle', { cx: j[0], cy: j[1], r: 2, fill: c, 'fill-opacity': j[3] === 1 ? 0.45 : 0.95 }));
+      }
+    }
   }
 
   function drawBanner(prob) {

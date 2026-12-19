@@ -5,6 +5,7 @@ import json
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 import pandas as pd
 
 import estimate_pose as ep
@@ -114,7 +115,7 @@ def test_run_resumes_finished_chunks(tmp_path):
     out = ep.run(_args(tmp_path), backend=first, frame_source=_frames)
     assert first.calls == 12
     # Drop the last chunk: a re-run must redo only that one.
-    chunks = sorted((out / "chunks").glob("chunk_*.parquet"))
+    chunks = sorted((out / "pose_chunks").glob("chunk_*.parquet"))
     assert len(chunks) == 3
     chunks[-1].unlink()
     second = FakeBackend()
@@ -145,3 +146,133 @@ def test_contact_sheet_written(tmp_path):
     _match(tmp_path)
     out = ep.run(_args(tmp_path, sheet=True), backend=FakeBackend(), frame_source=_frames)
     assert (out / "contact_sheet.jpg").stat().st_size > 0
+
+
+# ---- #79: stage behaviour -------------------------------------------------
+
+def _raw(frames, conf_by_frame, track=1, joint_count=17, x0=100.0):
+    """Raw rows for one track: joint j of frame f sits at x0 + 10*index(f) + j."""
+    rows = []
+    for i, f in enumerate(frames):
+        c = conf_by_frame.get(f, 0.9)
+        for j in range(joint_count):
+            rows.append((f, f / 25, track, j, x0 + 10 * i + j, 50.0 + j, c, False,
+                         "observed" if c >= 0.3 else "missing", 60.0, "fake"))
+    return pd.DataFrame(rows, columns=ep.RAW_COLUMNS)
+
+
+def test_smooth_series_median_uses_observed_only():
+    v = np.array([[0.0], [100.0], [2.0], [1000.0], [4.0]])
+    obs = np.array([[True], [True], [True], [False], [True]])
+    out = ep.smooth_series(v, obs, half=1)
+    assert out[1, 0] == 2.0            # median(0, 100, 2): the spike goes
+    assert out[3, 0] == 1000.0         # unobserved: untouched
+    assert out[0, 0] == 50.0           # edge: median of (0, 100)
+    assert out[4, 0] == 4.0            # neighbour 1000 not used: only itself
+    assert np.array_equal(ep.smooth_series(v, obs, half=0), v)
+
+
+def test_fill_gaps_short_only_no_extrapolation():
+    v = np.array([[np.nan], [0.0], [np.nan], [np.nan], [30.0], [np.nan], [np.nan], [np.nan], [80.0], [np.nan]])
+    obs = ~np.isnan(v)
+    out, filled = ep.fill_gaps(v, obs, max_gap=2)
+    assert filled[:, 0].tolist() == [False, False, True, True, False, False, False, False, False, False]
+    assert np.allclose(out[2:4, 0], [10.0, 20.0])
+    assert np.isnan(out[0, 0]) and np.isnan(out[9, 0])      # not extrapolated
+    assert np.isnan(out[5, 0])                              # gap of 3 > max
+
+
+def test_smooth_and_interpolate_schema_and_estimated_rows():
+    grid = np.arange(0, 50, 5)
+    conf = {15: 0.0}                           # one sampled frame lost for every joint
+    raw = _raw(list(grid), conf)
+    raw = raw[~raw.frame.isin([20])]           # and one with no row at all
+    out = ep.smooth_and_interpolate(raw, grid, fps=25.0, smooth_half=0, max_gap=2)
+    assert list(out.columns) == ep.OUT_COLUMNS
+    est = out[out.status == "estimated"]
+    assert set(est.frame) == {15, 20}
+    assert est.is_interpolated.all() and est.confidence.isna().all() and est.raw_x.isna().all()
+    e = est[(est.frame == 20) & (est.joint_id == 3)].iloc[0]
+    assert np.isclose(e.x, 100 + 10 * 4 + 3)       # x is linear in the sample index
+    assert out[(out.frame == 0)].status.eq("observed").all()
+    assert np.isclose(est.box_h.iloc[0], 60.0)
+    # raw columns untouched on observed rows
+    o = out[(out.frame == 10) & (out.joint_id == 0)].iloc[0]
+    assert o.raw_x == 120.0 and o.status == "observed"
+
+
+def test_interpolation_respects_max_gap_and_edges():
+    grid = np.arange(0, 60, 5)
+    raw = _raw(list(grid), {0: 0.0, 5: 0.0, 25: 0.0, 30: 0.0, 35: 0.0, 55: 0.0}, joint_count=1)
+    out = ep.smooth_and_interpolate(raw, grid, smooth_half=0, max_gap=2)
+    st = out.set_index("frame").status
+    assert st[0] == "missing" and st[5] == "missing"     # leading: no extrapolation
+    assert (st[[25, 30, 35]] == "missing").all()         # 3 samples > max_gap
+    assert st[55] == "missing"                           # trailing
+    assert not out.is_interpolated.any()
+    out = ep.smooth_and_interpolate(raw, grid, smooth_half=0, max_gap=3)
+    assert (out.set_index("frame").status[[25, 30, 35]] == "estimated").all()
+
+
+def test_smoothing_leaves_missing_xy_raw_and_keeps_raw_columns():
+    grid = np.arange(0, 25, 5)
+    raw = _raw(list(grid), {10: 0.0}, joint_count=1)
+    raw.loc[raw.frame == 5, "x"] = 500.0                 # a jitter spike
+    out = ep.smooth_and_interpolate(raw, grid, smooth_half=1, max_gap=0)
+    r5 = out[out.frame == 5].iloc[0]
+    assert r5.raw_x == 500.0 and r5.x != 500.0
+    r10 = out[out.frame == 10].iloc[0]
+    assert r10.status == "missing" and r10.x == r10.raw_x
+
+
+def test_run_skips_bad_aspect_and_writes_stage_outputs(tmp_path):
+    mdir = _match(tmp_path)
+    t = pd.read_parquet(mdir / "tracks.parquet")
+    wide = t[t.track_id == 10007].index                  # make it 15 wide x 15 tall (aspect 1)
+    t.loc[wide, "y1"] = t.loc[wide, "y2"] - 15
+    t.to_parquet(mdir / "tracks.parquet", index=False)
+    out = ep.run(_args(tmp_path, every=1, min_aspect=1.6, all_tracks=True, min_height=0.0),
+                 backend=FakeBackend(), frame_source=_frames)
+    assert out == mdir
+    poses = pd.read_parquet(mdir / "poses.parquet")
+    assert 10007 not in set(poses.track_id)
+    meta = json.loads((mdir / "poses_meta.json").read_text())
+    assert meta["skipped_boxes"]["bad_aspect"] == 12
+    assert meta["edits_sha1"] is None and meta["edits_mtime"] is None
+    assert meta["tracks_fingerprint"]["rows"] > 0
+    assert (mdir / "pose_chunks").is_dir()
+    (tmp_path / "config" / f"{MID}_track_edits.json").write_text('{"edits": []}')
+    ep.run(_args(tmp_path, every=1, min_aspect=1.6, all_tracks=True, min_height=0.0),
+           backend=FakeBackend(), frame_source=_frames)
+    assert json.loads((mdir / "poses_meta.json").read_text())["edits_sha1"]
+
+
+def test_changed_inputs_clear_chunks(tmp_path):
+    _match(tmp_path)
+    ep.run(_args(tmp_path), backend=FakeBackend(), frame_source=_frames)
+    b = FakeBackend()
+    ep.run(_args(tmp_path, kpt_thr=0.5), backend=b, frame_source=_frames)
+    assert b.calls == 12
+
+
+def test_missing_optional_deps_message(monkeypatch):
+    import builtins
+    real = builtins.__import__
+
+    def fake(name, *a, **kw):
+        if name in ("onnxruntime", "rtmlib"):
+            raise ImportError(f"no {name}")
+        return real(name, *a, **kw)
+
+    monkeypatch.setattr(builtins, "__import__", fake)
+    with pytest.raises(SystemExit) as e:
+        ep.make_backend("rtmpose-s")
+    assert "requirements-pose.txt" in str(e.value)
+
+
+def test_pose_pythonpath_prepended(monkeypatch):
+    import sys
+    monkeypatch.setenv("POSE_PYTHONPATH", "/nonexistent/a:/nonexistent/b")
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    ep.setup_pose_path()
+    assert sys.path[:2] == ["/nonexistent/a", "/nonexistent/b"]

@@ -76,6 +76,8 @@ By eye:
 
 ## Recommendations for #79 (production stage)
 
+**Implemented in #79:** items 1-3 as the optional `b_pose` Stopframe stage (`tools/estimate_pose.py`: rtmpose-s, every 5, min height 30, min aspect 1.6, median smoothing with `raw_x/raw_y` kept, gaps up to 2 samples filled as `estimated`), and a Tracking tab Skeletons toggle with a min-score slider (default 0.3, estimated joints dashed and dimmer) in place of the fixed 0.5 dimming of item 4.
+
 1. RTMPose-s default, `--min-height 30`, skip boxes with h/w < ~1.6 (merged or
    lying).
 2. Keep raw scores; add temporal smoothing and short-gap interpolation with an

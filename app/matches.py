@@ -32,6 +32,7 @@ def artifact_paths(root, match_id, team="team_a"):
         "roster": cfg / f"{match_id}_roster.json",
         "player_map": tmp / "player_map.json",
         "ball_track": tmp / "ball_track.parquet",
+        "poses": tmp / "poses.parquet",
         "possession": tmp / "possession.json",
         "events": tmp / "events.json",
         "positions": tmp / "positions.json",
@@ -65,7 +66,7 @@ INPUTS = {"match_config", "reference", "calibration", "roster", "shape_selection
 # Stages that read tracks through the hand fixes (Tracking tab, #42): saving a
 # fix makes their outputs stale. (Ball tracking and verification check the
 # tracker itself, so they ignore the fixes.)
-EDIT_AWARE = {"possession", "b_possession", "positions", "physical", "b_physical", "render"}
+EDIT_AWARE = {"possession", "b_possession", "positions", "physical", "b_physical", "render", "b_pose"}
 
 
 def _read_json(path):

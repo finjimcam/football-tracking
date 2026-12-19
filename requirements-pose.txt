@@ -10,7 +10,9 @@
 # On pphub these live outside the production venv:
 #   uv pip install --target /srv/football-data/pylibs/ort-cu12 --no-deps onnxruntime-gpu==1.23.2
 #   uv pip install --target /srv/football-data/pylibs/pose --no-deps rtmlib tqdm flatbuffers coloredlogs humanfriendly
-#   PYTHONPATH=/srv/football-data/pylibs/ort-cu12:/srv/football-data/pylibs/pose python tools/estimate_pose.py ...
+#   POSE_PYTHONPATH=/srv/football-data/pylibs/ort-cu12:/srv/football-data/pylibs/pose
+# POSE_PYTHONPATH (colon-separated; set in the environment or in .env) is prepended to sys.path by
+# tools/estimate_pose.py before it imports onnxruntime/rtmlib, so the Stopframe stage finds them.
 onnxruntime-gpu==1.23.2
 rtmlib==0.0.16
 tqdm

@@ -262,3 +262,11 @@ Ports: 8765/8766 are used by Jellyfin live TV, and 8790 by
 `calibrate_pitch.py`'s web mode, so this app defaults to 8780.
 
 Tests: `.venv/bin/python -m pytest tests/test_app.py`
+
+**Poses (experimental, #79):** the broadcast pipeline has an optional "Estimate poses" stage
+(`tools/estimate_pose.py`, RTMPose on the tracked boxes, every 5th frame, GPU lane). It writes
+`.tmp/<id>/poses.parquet` (smoothed COCO-17 joints per track, short gaps interpolated) and `poses_meta.json`
+(including the track-edits fingerprint, so a later hand fix shows it stale). It needs `onnxruntime` and `rtmlib`
+(`requirements-pose.txt`, or `POSE_PYTHONPATH` in the environment/`.env`). When `poses.parquet` exists the
+Tracking tab gets a **Skeletons** toggle (off by default) with a min-score slider (default 0.3); the
+`/tracking/frames` records then carry `k`: `{track_id: 17 x [x, y, conf, code]}`, code 0 observed / 1 estimated / 2 missing.
