@@ -66,6 +66,7 @@ AUTO_ROUNDS = 6       # rounds of box search / elimination / label hops (+ last 
 STRICT_ROUNDS = 2     # ... the first rounds without the looser last-ones-left step
 COLOUR = ["shirt_L", "shirt_a", "shirt_b", "shorts_L", "shorts_a", "shorts_b"]
 REF_D, REF_RATIO, REF_MIN_S = 2.5, 0.5, 0.5   # referee look-alike rows (see _ref_runs)
+POSE_CODE = {"observed": 0, "estimated": 1, "missing": 2}   # status code in a pose joint [x, y, conf, code]
 COLS = ["frame", "track_id", "class", "x1", "y1", "x2", "y2", "foot_x", "foot_y", "pitch_x", "pitch_y", "tracklet",
         "kit", "conf", "status"]
 
@@ -132,6 +133,7 @@ class MatchTracking:
         self.anchor_path = anchors_path(match_id, self.config_dir)
         self.tracks_mtime = (self.mdir / "tracks.parquet").stat().st_mtime
         self.lock = threading.Lock()
+        self._pose_cache = (None, None)
         self.edits_mtime = None
         self._rebuild()
 
@@ -347,6 +349,57 @@ class MatchTracking:
         if m != self.edits_mtime:
             self._rebuild()
 
+    # ---- poses (tools/estimate_pose.py, #79) ---------------------------------
+    def _poses(self):
+        """{track_id: (sorted frames, (n, 17, 4) x/y/conf/status-code)} from
+        poses.parquet, loaded once and reloaded when the file changes; None
+        when there is none."""
+        path = self.mdir / "poses.parquet"
+        try:
+            mtime = path.stat().st_mtime
+        except OSError:
+            self._pose_cache = (None, None)
+            return None
+        if self._pose_cache[0] == mtime:
+            return self._pose_cache[1]
+        df = pd.read_parquet(path, columns=["frame", "track_id", "joint_id", "x", "y", "confidence", "status"])
+        code = df["status"].map(POSE_CODE).fillna(2).to_numpy(np.float32)
+        every = 1
+        try:
+            every = int(json.loads((self.mdir / "poses_meta.json").read_text()).get("every") or 1)
+        except (OSError, ValueError):
+            pass
+        out = {}
+        for tid, g in df.assign(code=code).groupby("track_id"):
+            fr, inv = np.unique(g["frame"].to_numpy(), return_inverse=True)
+            arr = np.full((len(fr), 17, 4), np.nan, np.float32)
+            arr[:, :, 3] = 2
+            j = g["joint_id"].to_numpy().astype(int)
+            arr[inv, j, 0], arr[inv, j, 1] = g["x"].to_numpy(), g["y"].to_numpy()
+            arr[inv, j, 2], arr[inv, j, 3] = g["confidence"].to_numpy(), g["code"].to_numpy()
+            out[int(tid)] = (fr, arr)
+        self._pose_cache = (mtime, (out, max(every, 1)))
+        return self._pose_cache[1]
+
+    def _pose_frames(self, start, end, out):
+        """Add "k": {track_id: 17 x [x, y, conf, code]} to each frame record: the
+        nearest sampled pose within +-every/2 frames (poses are sampled every Nth
+        frame; fine for display). code: 0 observed, 1 estimated, 2 missing."""
+        pose = self._poses()
+        if pose is None:
+            return
+        tracks, every = pose
+        half = every // 2
+        want = np.arange(start, end + 1)
+        for tid, (fr, arr) in tracks.items():
+            i = np.searchsorted(fr, want)
+            lo, hi = np.clip(i - 1, 0, len(fr) - 1), np.clip(i, 0, len(fr) - 1)
+            use = np.where(np.abs(fr[lo] - want) <= np.abs(fr[hi] - want), lo, hi)
+            ok = np.abs(fr[use] - want) <= half
+            for k in np.flatnonzero(ok):
+                out[k].setdefault("k", {})[str(tid)] = [
+                    [_r(v[0]), _r(v[1]), _r(v[2], 2), int(v[3])] for v in arr[use[k]]]
+
     # ---- API ---------------------------------------------------------------
     def summary(self):
         with self.lock:
@@ -361,6 +414,7 @@ class MatchTracking:
                 "players": self.players,
                 "problems": [{**p, "clock": clock_label(p["frame"], self.cfg, self.fps)} for p in self.problems],
                 "open_problems": n_open, "stale": self.stale,
+                "has_poses": (self.mdir / "poses.parquet").exists(),
                 "edits": [{**{k: v for k, v in e.items() if k != "items"},
                            **({"n_items": len(e["items"])} if "items" in e else {}),
                            "clock": clock_label(e["frame"], self.cfg, self.fps) if e.get("frame") is not None
@@ -396,7 +450,8 @@ class MatchTracking:
         """Per frame in [start, end]: players [key, tid, status, x1, y1, x2,
         y2, pitch_x, pitch_y] (box null when lost / off; pitch = last-known
         spot), other boxes [tid, kit, x1, y1, x2, y2, pitch_x, pitch_y] and
-        the ball [x, y, pitch_x, pitch_y, interpolated]."""
+        the ball [x, y, pitch_x, pitch_y, interpolated]. With poses.parquet, a
+        frame also has "k": {track_id: 17 x [x, y, conf, code]} (see _pose_frames)."""
         start, end = max(self.lo, int(start)), min(self.hi, int(end))
         if end < start:
             raise TrackingError("No frames there")
@@ -437,6 +492,7 @@ class MatchTracking:
                 out[int(r.frame) - start]["o"].append([int(r.track_id), KIT_CODE.get(r.kit, "u"), _r(r.x1), _r(r.y1),
                                                        _r(r.x2), _r(r.y2), _r(r.pitch_x, 2), _r(r.pitch_y, 2)])
             views = self._views(start, end)
+            self._pose_frames(start, end, out)
             for k in range(n):
                 out[k]["c"] = clock_label(start + k, self.cfg, self.fps)
                 out[k]["v"] = views[k]
