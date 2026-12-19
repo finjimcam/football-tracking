@@ -78,6 +78,7 @@ import cv2
 import numpy as np
 import pandas as pd
 
+import hardware
 import track_edits as te
 from _common import Progress, load_meta, load_tracks, match_dir
 
@@ -176,7 +177,10 @@ class RTMPoseBackend:
         if device == "cpu" or "CUDAExecutionProvider" not in avail:
             providers = ["CPUExecutionProvider"]
         else:
+            hardware.ensure_free_vram()  # owner's rule: no GPU work under ~700 MB free
             providers = ["CUDAExecutionProvider", "CPUExecutionProvider"]
+        self.cpu_session = None
+        self.state = {}  # adaptive batch: reduced batch / CPU switch persist across frames
         self.session = ort.InferenceSession(str(path), providers=providers)
         self.device = "cuda" if self.session.get_providers()[0] == "CUDAExecutionProvider" else "cpu"
         inp = self.session.get_inputs()[0]
@@ -200,15 +204,31 @@ class RTMPoseBackend:
         n = len(boxes)
         kpts = np.zeros((n, 17, 2), np.float32)
         scores = np.zeros((n, 17), np.float32)
-        step = batch if self.dynamic_batch else 1
-        for s in range(0, n, step):
-            preps = [self._prep(image, b) for b in boxes[s:s + step]]
+
+        def infer(session, idx):
+            preps = [self._prep(image, boxes[i]) for i in idx]
             x = np.stack([p[0] for p in preps]).astype(np.float32)
-            simcc_x, simcc_y = self.session.run(None, {self.input_name: x})
+            simcc_x, simcc_y = session.run(None, {self.input_name: x})
             locs, sc = get_simcc_maximum(simcc_x, simcc_y)
+            out = []
             for j, (_, center, scale) in enumerate(preps):
                 k = locs[j] / 2.0 / np.array(self.input_size) * scale + center - scale / 2
-                kpts[s + j], scores[s + j] = k, sc[j]
+                out.append((k, sc[j]))
+            return out
+
+        def cpu_infer(idx):
+            if self.cpu_session is None:
+                import onnxruntime as ort
+                self.cpu_session = ort.InferenceSession(self.weights, providers=["CPUExecutionProvider"])
+                self.device = "cpu"
+            return infer(self.cpu_session, idx)
+
+        res = hardware.adaptive_batch(lambda idx: infer(self.session, idx), range(n),
+                                      batch if self.dynamic_batch else 1,
+                                      cpu_fn=cpu_infer if self.device == "cuda" else None,
+                                      state=self.state)
+        for i, (k, sc) in enumerate(res):
+            kpts[i], scores[i] = k, sc
         return kpts, scores
 
 

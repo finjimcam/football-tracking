@@ -180,6 +180,7 @@ detector change (#81).
 | Pins | `requirements.txt` pins torch 2.12.1 / ultralytics 8.4.89 (verified 2026-11-03 on 3.13): **the venv has drifted from the pins**. Re-pin once #75's baseline is recorded on the venv versions |
 | Not installed | onnxruntime, rtmlib, mmpose, TensorRT, boxmot |
 | Pascal caveats | FP16 runs, but Pascal consumer cards have no fast FP16 path: expect little speed-up. Recent TensorRT releases have dropped Pascal; confirm before planning on it (#87) |
+| Hardware probe, presets, OOM fallback | `python tools/hardware.py`; see [hardware.md](hardware.md) (#87) |
 | Data disk | `/srv/football-data` 15 GB cap (9.2 GB free on 2026-12-19) |
 | Decoding | OpenCV `VideoCapture`. Random access by `CAP_PROP_POS_FRAMES` seek. PyAV only for writing |
 
