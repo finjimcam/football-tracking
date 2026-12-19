@@ -466,8 +466,12 @@ committed; see `benchmarks/README.md`).
   and appends wall time, peak RSS of the process tree, peak GPU memory
   (nvidia-smi, when present) and exit code to `benchmarks/<id>/runs.jsonl`;
   `score` with the same label includes those records.
-Typical loop: `score --label baseline`; change something and re-run the
-stages under `run --label new -- ...`; `score --label new`; `compare`.
+Typical loop: in a scratch `--tmp-dir` (never the live `.tmp`), re-run the
+stages on master under `run --label base -- ...` and `score --label base`;
+change something, re-run the same stages under `run --label new -- ...`;
+`score --label new`; `compare`. Compare like with like: the committed
+`*_baseline-live.json` files score the live artifacts, which older code made,
+so they're a reference point, not the "before" of an experiment.
 Peak RAM of `score` is ~1.4 GB on a 9 M-row whole match (~2.1 GB when track
 edits apply); the hold-out sample is capped (`--holdout-n`, default 150 per
 gap length) so it stays well under a minute.
