@@ -439,6 +439,39 @@ To fix a bad stretch: scrub to the moments in `uncertain_moments.csv`; tune
 experiments) and re-run steps 3-10, or add manual roster anchors
 (curate_and_identify_players.md - not yet wired into the global linker).
 
+## Benchmarks (issue #75): compare a change against a baseline
+`tools/benchmark.py` turns a match's artifacts into one machine-readable
+score, so a model or algorithm change can be compared against a baseline
+instead of eyeballed. Results live in `benchmarks/<id>/` (small JSON,
+committed; see `benchmarks/README.md`).
+- `score --match-id <id> --label <name>` -> `benchmarks/<id>/<YYYYMMDD>_<name>.json`
+  plus a short table. It only READS `.tmp/<id>/` and `config/` (safe on live
+  data). Sections: `provenance` (git commit + dirty flag, library versions,
+  input sizes/mtimes, `detections_meta.json`, window, whether the hand fixes in
+  `<id>_track_edits.json` applied - tracks are scored WITH them, like every
+  tool), `coverage` (detected / interpolated / absorbed / unknown share per
+  team and player), `identity` (link stability, fragile and > 8 m/s hand-offs,
+  unidentified tracks, role separability, `anchor_consistency`), `possession`
+  (vs Opta full match, Opta event agreement), `events` (shot recall, pass
+  share), `ball`, `jitter` (frame-to-frame speed / acceleration of detected
+  identified rows), `interpolation` (hold-out fill error, 1/3/5 s, fixed seed),
+  `slices` (jitter and link rates by box height and crowding), `ground_truth`
+  (stubs until labels exist, #78) and `runs`. A section whose inputs are
+  missing says `{"status": "unavailable", "reason": ...}`.
+- `anchor_consistency` is a consistency check, not ground truth: the anchors
+  constrain the linker, so it only shows where the tracks contradict them.
+- `compare A.json B.json` -> metric-by-metric table with deltas and which side
+  is better (`--all` adds per-player rows).
+- `run --label <name> --match-id <id> -- <command...>` runs a pipeline stage
+  and appends wall time, peak RSS of the process tree, peak GPU memory
+  (nvidia-smi, when present) and exit code to `benchmarks/<id>/runs.jsonl`;
+  `score` with the same label includes those records.
+Typical loop: `score --label baseline`; change something and re-run the
+stages under `run --label new -- ...`; `score --label new`; `compare`.
+Peak RAM of `score` is ~1.4 GB on a 9 M-row whole match (~2.1 GB when track
+edits apply); the hold-out sample is capped (`--holdout-n`, default 150 per
+gap length) so it stays well under a minute.
+
 ## Fixing tracking by hand (Stopframe Tracking tab, issue #42)
 Use this when the automatic identities are wrong in places you care about. The
 tab lists every possible swap (`contact_swaps.json`) and every loss of 3 s or
