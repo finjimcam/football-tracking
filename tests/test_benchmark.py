@@ -303,3 +303,40 @@ def test_run_records_and_score_picks_them_up(tmp_path):
     assert len(res["runs"]["records"]) == 2
     s = res["runs"]["summary"]
     assert s["n_runs"] == 2 and s["failed_runs"] == 1 and s["peak_rss_mb"] > 50
+
+
+def test_coverage_counts_substitutes_only_while_on_pitch():
+    """A substitute (on at frame 60) and the player he replaced (off at 60)
+    are each judged over their own time on the pitch, and the half-time gap
+    between periods counts for nobody."""
+    rows = []
+    for f in range(0, 60):
+        rows.append((f, 1))            # a6 plays 0-59, detected every frame
+    for f in range(60, 100):
+        if f % 2 == 0:
+            rows.append((f, 15))       # a24 on at 60, detected every other frame
+    df = pd.DataFrame(rows, columns=["frame", "track_id"])
+    df["class"] = "player"
+    df["status"] = "detected"
+    pm = {"players": {"a6": {"team": "team_a", "track_ids": [1], "off": {"frame": 60}},
+                      "a24": {"team": "team_a", "track_ids": [15], "on": {"frame": 60}}},
+          "periods": {"first_half": {"start_frame": 0, "end_frame": 49},
+                      "second_half": {"start_frame": 50, "end_frame": 99}}}
+    T = B.Tracks(df, pm, (0, 99))
+    cov = B.coverage(T)
+    assert cov["per_player"]["a6"]["detected"] == 1.0
+    assert cov["per_player"]["a24"]["detected"] == 0.5
+    assert cov["overall"]["player_frames"] == 100
+
+
+def test_fragile_is_unavailable_without_link_stability():
+    H = pd.DataFrame({"player": ["a2", "a2"], "team": ["team_a"] * 2, "track_id": [2, 2],
+                      "frame": [10, 20], "gap_s": [0.1, 0.1], "dist_m": [1, 5], "speed": [1, 50],
+                      "implausible": [False, True], "fragile": [False, False],
+                      "stability": [np.nan, np.nan]})
+
+    class Inp:
+        pm = {"players": {}, "unidentified_tracks": [], "ignored_tracks": []}
+    out = B.identity(Inp(), None, H)
+    assert out["links"]["fragile"] is None and "fragile_note" in out["links"]
+    assert out["links"]["implausible"] == 1

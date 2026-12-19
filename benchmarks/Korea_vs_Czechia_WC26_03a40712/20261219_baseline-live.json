@@ -1,0 +1,699 @@
+{
+ "schema": 1,
+ "match_id": "Korea_vs_Czechia_WC26_03a40712",
+ "label": "baseline-live",
+ "provenance": {
+  "timestamp": "2026-12-19T12:19:11+00:00",
+  "match_id": "Korea_vs_Czechia_WC26_03a40712",
+  "tmp_dir": "/srv/football-data/tmp",
+  "config_dir": "/home/fin/football-tracking/config",
+  "git": {
+   "commit": "89a1cb014f23933b518fc245e7e8cb7ebfe7d311",
+   "dirty": true
+  },
+  "versions": {
+   "python": "3.12.16",
+   "numpy": "2.5.4",
+   "pandas": "3.1.0",
+   "pyarrow": "26.0.1",
+   "torch": "2.14.1+cu126",
+   "ultralytics": "8.4.202"
+  },
+  "host": "pphub",
+  "inputs": {
+   "tmp/meta.json": {
+    "bytes": 2913,
+    "mtime": "2026-11-24T17:21:35+00:00"
+   },
+   "tmp/detections_meta.json": {
+    "bytes": 499,
+    "mtime": "2026-11-24T17:36:38+00:00"
+   },
+   "tmp/detections.parquet": {
+    "bytes": 443848677,
+    "mtime": "2026-11-26T05:41:07+00:00"
+   },
+   "tmp/tracks.parquet": {
+    "bytes": 334138331,
+    "mtime": "2026-11-26T06:05:03+00:00"
+   },
+   "tmp/player_map.json": {
+    "bytes": 1669651,
+    "mtime": "2026-11-26T06:05:03+00:00"
+   },
+   "tmp/team_map.json": {
+    "bytes": 376656,
+    "mtime": "2026-11-26T06:05:03+00:00"
+   },
+   "tmp/identity_links.parquet": {
+    "bytes": 3067138,
+    "mtime": "2026-11-26T06:05:03+00:00"
+   },
+   "tmp/gaps.parquet": {
+    "bytes": 2290246,
+    "mtime": "2026-11-26T06:05:03+00:00"
+   },
+   "tmp/gap_status.json": null,
+   "tmp/ball_track.parquet": {
+    "bytes": 9223741,
+    "mtime": "2026-11-26T06:05:03+00:00"
+   },
+   "tmp/possession.json": {
+    "bytes": 532,
+    "mtime": "2026-11-26T06:48:39+00:00"
+   },
+   "tmp/possession_timeline.parquet": {
+    "bytes": 3073815,
+    "mtime": "2026-11-26T06:48:39+00:00"
+   },
+   "tmp/events.json": null,
+   "tmp/verification.json": null,
+   "config/match.json": {
+    "bytes": 3041,
+    "mtime": "2026-11-27T14:30:59+00:00"
+   },
+   "config/reference.json": {
+    "bytes": 11040,
+    "mtime": "2026-11-27T14:30:59+00:00"
+   },
+   "config/calibration.json": {
+    "bytes": 3224,
+    "mtime": "2026-11-27T14:30:59+00:00"
+   },
+   "config/identity_anchors.json": {
+    "bytes": 12402,
+    "mtime": "2026-11-27T14:30:59+00:00"
+   },
+   "config/track_edits.json": {
+    "bytes": 853131,
+    "mtime": "2026-11-27T14:30:59+00:00"
+   }
+  },
+  "detections_meta": {
+   "weights": "yolo26n.pt",
+   "device": "0",
+   "input_hw": [
+    736,
+    1280
+   ],
+   "person_conf": 0.1,
+   "ball_conf": 0.05,
+   "start_frame": 20,
+   "end_frame": 86746,
+   "frames": 86727,
+   "rows": 4142033,
+   "players_per_frame": 44.67,
+   "ball_frame_rate": 0.9538,
+   "ball_frame_rate_conf25": 0.6579,
+   "last_run_seconds": 3079.7,
+   "note": "frames 20-269 (kick-off, zoomed-out wide view) added 2026-11-24 from a separate run at --imgsz 1920 (1280 found ~14 of 25 people there); the rest is the original 1280 run"
+  },
+  "fps": 29.97002997002997,
+  "fps_source": "meta.json",
+  "window": {
+   "start_frame": 20,
+   "end_frame": 179867,
+   "source": "player_map",
+   "minutes": 100.02
+  },
+  "track_edits": {
+   "file": "/home/fin/football-tracking/config/Korea_vs_Czechia_WC26_03a40712_track_edits.json",
+   "present": true,
+   "edits": 4,
+   "applied": true
+  }
+ },
+ "coverage": {
+  "definition": "player-frames of the identities over their on-pitch time (window cut to the periods and substitution on/off frames), by gap_status.py status; unknown = on-pitch frames with no row",
+  "overall": {
+   "player_frames": 3956370,
+   "frames_by_status": {
+    "detected": 2884618,
+    "interpolated": 118073,
+    "absorbed": 26993,
+    "unknown": 926686
+   },
+   "share_by_status": {
+    "detected": 0.7291,
+    "interpolated": 0.0298,
+    "absorbed": 0.0068,
+    "unknown": 0.2342
+   }
+  },
+  "detected_share": 0.7291,
+  "per_team": {
+   "team_a": {
+    "player_frames": 1978185,
+    "frames_by_status": {
+     "detected": 1448152,
+     "interpolated": 57522,
+     "absorbed": 11708,
+     "unknown": 460803
+    },
+    "share_by_status": {
+     "detected": 0.7321,
+     "interpolated": 0.0291,
+     "absorbed": 0.0059,
+     "unknown": 0.2329
+    }
+   },
+   "team_b": {
+    "player_frames": 1978185,
+    "frames_by_status": {
+     "detected": 1436466,
+     "interpolated": 60551,
+     "absorbed": 15285,
+     "unknown": 465883
+    },
+    "share_by_status": {
+     "detected": 0.7262,
+     "interpolated": 0.0306,
+     "absorbed": 0.0077,
+     "unknown": 0.2355
+    }
+   }
+  },
+  "per_player": {
+   "a1": {
+    "team": "team_a",
+    "track_id": 1,
+    "detected": 0.4474,
+    "interpolated": 0.0159,
+    "absorbed": 0.002,
+    "unknown": 0.5346
+   },
+   "a2": {
+    "team": "team_a",
+    "track_id": 2,
+    "detected": 0.8362,
+    "interpolated": 0.0315,
+    "absorbed": 0.0075,
+    "unknown": 0.1248
+   },
+   "a4": {
+    "team": "team_a",
+    "track_id": 3,
+    "detected": 0.8322,
+    "interpolated": 0.0346,
+    "absorbed": 0.0063,
+    "unknown": 0.1269
+   },
+   "a3": {
+    "team": "team_a",
+    "track_id": 4,
+    "detected": 0.6901,
+    "interpolated": 0.0307,
+    "absorbed": 0.0069,
+    "unknown": 0.2722
+   },
+   "a22": {
+    "team": "team_a",
+    "track_id": 5,
+    "detected": 0.8437,
+    "interpolated": 0.0242,
+    "absorbed": 0.0055,
+    "unknown": 0.1266
+   },
+   "a6": {
+    "team": "team_a",
+    "track_id": 6,
+    "detected": 0.7178,
+    "interpolated": 0.0224,
+    "absorbed": 0.0049,
+    "unknown": 0.2549
+   },
+   "a8": {
+    "team": "team_a",
+    "track_id": 7,
+    "detected": 0.7093,
+    "interpolated": 0.0335,
+    "absorbed": 0.0084,
+    "unknown": 0.2488
+   },
+   "a13": {
+    "team": "team_a",
+    "track_id": 8,
+    "detected": 0.7467,
+    "interpolated": 0.0232,
+    "absorbed": 0.0045,
+    "unknown": 0.2256
+   },
+   "a19": {
+    "team": "team_a",
+    "track_id": 9,
+    "detected": 0.8307,
+    "interpolated": 0.0306,
+    "absorbed": 0.005,
+    "unknown": 0.1337
+   },
+   "a10": {
+    "team": "team_a",
+    "track_id": 10,
+    "detected": 0.841,
+    "interpolated": 0.0259,
+    "absorbed": 0.0084,
+    "unknown": 0.1246
+   },
+   "a7": {
+    "team": "team_a",
+    "track_id": 11,
+    "detected": 0.6631,
+    "interpolated": 0.0263,
+    "absorbed": 0.0065,
+    "unknown": 0.3041
+   },
+   "a11": {
+    "team": "team_a",
+    "track_id": 12,
+    "detected": 0.8234,
+    "interpolated": 0.0573,
+    "absorbed": 0.0084,
+    "unknown": 0.1108
+   },
+   "a25": {
+    "team": "team_a",
+    "track_id": 13,
+    "detected": 0.6097,
+    "interpolated": 0.0342,
+    "absorbed": 0.0081,
+    "unknown": 0.348
+   },
+   "a18": {
+    "team": "team_a",
+    "track_id": 14,
+    "detected": 0.5818,
+    "interpolated": 0.0244,
+    "absorbed": 0.0028,
+    "unknown": 0.3911
+   },
+   "a24": {
+    "team": "team_a",
+    "track_id": 15,
+    "detected": 0.4982,
+    "interpolated": 0.0568,
+    "absorbed": 0.0038,
+    "unknown": 0.4412
+   },
+   "a16": {
+    "team": "team_a",
+    "track_id": 16,
+    "detected": 0.6452,
+    "interpolated": 0.0547,
+    "absorbed": 0.0035,
+    "unknown": 0.2966
+   },
+   "b1": {
+    "team": "team_b",
+    "track_id": 101,
+    "detected": 0.4069,
+    "interpolated": 0.0089,
+    "absorbed": 0.001,
+    "unknown": 0.5833
+   },
+   "b6": {
+    "team": "team_b",
+    "track_id": 102,
+    "detected": 0.7221,
+    "interpolated": 0.0413,
+    "absorbed": 0.0084,
+    "unknown": 0.2282
+   },
+   "b4": {
+    "team": "team_b",
+    "track_id": 103,
+    "detected": 0.7629,
+    "interpolated": 0.0303,
+    "absorbed": 0.0083,
+    "unknown": 0.1985
+   },
+   "b7": {
+    "team": "team_b",
+    "track_id": 104,
+    "detected": 0.7783,
+    "interpolated": 0.0196,
+    "absorbed": 0.0081,
+    "unknown": 0.194
+   },
+   "b5": {
+    "team": "team_b",
+    "track_id": 105,
+    "detected": 0.7873,
+    "interpolated": 0.0441,
+    "absorbed": 0.0067,
+    "unknown": 0.1618
+   },
+   "b22": {
+    "team": "team_b",
+    "track_id": 106,
+    "detected": 0.7971,
+    "interpolated": 0.0325,
+    "absorbed": 0.0126,
+    "unknown": 0.1578
+   },
+   "b24": {
+    "team": "team_b",
+    "track_id": 107,
+    "detected": 0.7533,
+    "interpolated": 0.0342,
+    "absorbed": 0.0094,
+    "unknown": 0.2032
+   },
+   "b20": {
+    "team": "team_b",
+    "track_id": 108,
+    "detected": 0.8163,
+    "interpolated": 0.0307,
+    "absorbed": 0.0053,
+    "unknown": 0.1477
+   },
+   "b15": {
+    "team": "team_b",
+    "track_id": 109,
+    "detected": 0.7519,
+    "interpolated": 0.0201,
+    "absorbed": 0.0073,
+    "unknown": 0.2207
+   },
+   "b17": {
+    "team": "team_b",
+    "track_id": 110,
+    "detected": 0.7262,
+    "interpolated": 0.0305,
+    "absorbed": 0.0113,
+    "unknown": 0.232
+   },
+   "b10": {
+    "team": "team_b",
+    "track_id": 111,
+    "detected": 0.6247,
+    "interpolated": 0.0256,
+    "absorbed": 0.011,
+    "unknown": 0.3387
+   },
+   "b9": {
+    "team": "team_b",
+    "track_id": 112,
+    "detected": 0.8503,
+    "interpolated": 0.049,
+    "absorbed": 0.0062,
+    "unknown": 0.0946
+   },
+   "b18": {
+    "team": "team_b",
+    "track_id": 113,
+    "detected": 0.8263,
+    "interpolated": 0.05,
+    "absorbed": 0.008,
+    "unknown": 0.1157
+   },
+   "b19": {
+    "team": "team_b",
+    "track_id": 114,
+    "detected": 0.5569,
+    "interpolated": 0.0339,
+    "absorbed": 0.0045,
+    "unknown": 0.4047
+   },
+   "b13": {
+    "team": "team_b",
+    "track_id": 115,
+    "detected": 0.8825,
+    "interpolated": 0.0356,
+    "absorbed": 0.0042,
+    "unknown": 0.0776
+   }
+  },
+  "gaps": {
+   "count": 40041,
+   "by_kind": {
+    "interpolated": 28493,
+    "absorbed": 5879,
+    "unknown": 5669
+   },
+   "duel_gaps": 7721,
+   "missing_by_gap_length": {
+    "0-1s": {
+     "gaps": 37757,
+     "frames": 100669,
+     "by_kind": {
+      "absorbed": 17764,
+      "interpolated": 72132,
+      "unknown": 10773
+     }
+    },
+    "1-3s": {
+     "gaps": 1048,
+     "frames": 53479,
+     "by_kind": {
+      "absorbed": 5451,
+      "interpolated": 45970,
+      "unknown": 2058
+     }
+    },
+    "3-10s": {
+     "gaps": 499,
+     "frames": 78980,
+     "by_kind": {
+      "absorbed": 3778,
+      "unknown": 75202
+     }
+    },
+    ">10s": {
+     "gaps": 737,
+     "frames": 837763,
+     "by_kind": {
+      "unknown": 837763
+     }
+    }
+   }
+  }
+ },
+ "identity": {
+  "link_stability": {
+   "team_a": null,
+   "team_b": null
+  },
+  "identified_detection_fraction": 0.591,
+  "unidentified_tracks": 3867,
+  "ignored_tracks": 13228,
+  "links": {
+   "vmax_mps": 8.0,
+   "links": 5489,
+   "fragile": null,
+   "fragile_share": null,
+   "implausible": 249,
+   "implausible_share": 0.0454,
+   "fragile_note": "no link stability in identity_links.parquet (anchored solve or --no-stability)",
+   "per_team": {
+    "team_a": {
+     "links": 3166,
+     "fragile": null,
+     "fragile_share": null,
+     "implausible": 159,
+     "implausible_share": 0.0502,
+     "fragile_note": "no link stability in identity_links.parquet (anchored solve or --no-stability)"
+    },
+    "team_b": {
+     "links": 2323,
+     "fragile": null,
+     "fragile_share": null,
+     "implausible": 90,
+     "implausible_share": 0.0387,
+     "fragile_note": "no link stability in identity_links.parquet (anchored solve or --no-stability)"
+    }
+   }
+  },
+  "role_separability": {
+   "team_a": {
+    "separability": 1.029,
+    "mean_pairwise_m": 12.8,
+    "mean_role_spread_m": 12.5
+   },
+   "team_b": {
+    "separability": 0.844,
+    "mean_pairwise_m": 10.7,
+    "mean_role_spread_m": 12.7
+   }
+  },
+  "anchor_consistency": {
+   "hits": 34,
+   "total": 36,
+   "no_box_iou": 0,
+   "wrong_player": 2,
+   "unknown_player": 0,
+   "hit_rate": 0.9444,
+   "min_iou": 0.5,
+   "note": "consistency check, NOT held-out ground truth: the anchors constrain the linker (track_identities.py), so a miss means the tracks contradict an anchor"
+  }
+ },
+ "possession": {
+  "ours": {
+   "team_a_time_pct": 63.7,
+   "team_b_time_pct": 36.3,
+   "team_a_pct": 66.4,
+   "team_b_pct": 33.6,
+   "ball_detection_rate": 0.5563,
+   "possession_switches": 343,
+   "confidence": "high"
+  },
+  "reference_full_match_pct": {
+   "status": "unavailable",
+   "reason": "no full_match_team_stats.possession_pct in reference"
+  },
+  "opta_events": {
+   "status": "unavailable",
+   "reason": "verification.json missing"
+  }
+ },
+ "events": {
+  "status": "unavailable",
+  "reason": "events.json missing"
+ },
+ "ball": {
+  "window_frames": 179848,
+  "detected_frames": 79648,
+  "detected_share": 0.4429,
+  "interpolated_frames": 20408,
+  "interpolated_share": 0.1135,
+  "located_share": 0.5563
+ },
+ "jitter": {
+  "definition": "frame-to-frame pitch_x/pitch_y steps of detected identified rows (consecutive frames only); speed m/s, |accel| m/s^2",
+  "steps": 2844567,
+  "speed_p50": 2.221,
+  "speed_p95": 8.652,
+  "speed_p99": 16.151,
+  "steps_over_10mps_share": 0.03479,
+  "accel_p95": 318.02
+ },
+ "interpolation": {
+  "definition": "interp_gaps.holdout: fully observed stretches of each length hidden and re-filled; error = mean distance (m) to the hidden detections per sample",
+  "seed": 0,
+  "max_samples_per_length": 150,
+  "per_gap_s": {
+   "1": {
+    "n": 150,
+    "rts_median_m": 0.143,
+    "rts_p95_m": 0.361,
+    "linear_median_m": 0.153,
+    "linear_p95_m": 0.373,
+    "rts_fallback_to_linear": 1
+   },
+   "3": {
+    "n": 150,
+    "rts_median_m": 0.27,
+    "rts_p95_m": 0.956,
+    "linear_median_m": 0.404,
+    "linear_p95_m": 1.451,
+    "rts_fallback_to_linear": 0
+   },
+   "5": {
+    "n": 150,
+    "rts_median_m": 0.432,
+    "rts_p95_m": 1.507,
+    "linear_median_m": 0.839,
+    "linear_p95_m": 2.992,
+    "rts_fallback_to_linear": 0
+   }
+  },
+  "runtime_s": 3.51
+ },
+ "slices": {
+  "definition": "box height = y2 - y1 px; crowding = other detected (non-ignored) players within 2 m on the frame; a link is bucketed by the identity's row at the frame it resumes",
+  "box_height": {
+   "<30px": {
+    "rows": 40078,
+    "speed_p95": 11.237,
+    "steps_over_10mps_share": 0.06372,
+    "link_links": 516,
+    "link_fragile_share": 0.0,
+    "link_implausible_share": 0.0659
+   },
+   "30-50px": {
+    "rows": 897698,
+    "speed_p95": 10.852,
+    "steps_over_10mps_share": 0.06086,
+    "link_links": 1904,
+    "link_fragile_share": 0.0,
+    "link_implausible_share": 0.0415
+   },
+   "50-80px": {
+    "rows": 1786881,
+    "speed_p95": 7.511,
+    "steps_over_10mps_share": 0.02275,
+    "link_links": 2145,
+    "link_fragile_share": 0.0,
+    "link_implausible_share": 0.0401
+   },
+   ">=80px": {
+    "rows": 159961,
+    "speed_p95": 6.272,
+    "steps_over_10mps_share": 0.01681,
+    "link_links": 256,
+    "link_fragile_share": 0.0,
+    "link_implausible_share": 0.0703
+   },
+   "no_row": {
+    "link_links": 668,
+    "link_fragile_share": 0.0,
+    "link_implausible_share": 0.0479
+   }
+  },
+  "crowding": {
+   "0": {
+    "rows": 2566853,
+    "speed_p95": 8.477,
+    "steps_over_10mps_share": 0.03247,
+    "link_links": 3251,
+    "link_fragile_share": 0.0,
+    "link_implausible_share": 0.0418
+   },
+   "1": {
+    "rows": 287015,
+    "speed_p95": 10.199,
+    "steps_over_10mps_share": 0.0521,
+    "link_links": 1297,
+    "link_fragile_share": 0.0,
+    "link_implausible_share": 0.0524
+   },
+   "2+": {
+    "rows": 30750,
+    "speed_p95": 12.866,
+    "steps_over_10mps_share": 0.07197,
+    "link_links": 273,
+    "link_fragile_share": 0.0,
+    "link_implausible_share": 0.0476
+   },
+   "no_row": {
+    "link_links": 668,
+    "link_fragile_share": 0.0,
+    "link_implausible_share": 0.0479
+   }
+  }
+ },
+ "ground_truth": {
+  "detection_pr": {
+   "status": "needs ground-truth labels (#78)"
+  },
+  "idf1": {
+   "status": "needs ground-truth labels (#78)"
+  },
+  "hota": {
+   "status": "needs ground-truth labels (#78)"
+  },
+  "pitch_position_error": {
+   "status": "needs ground-truth labels (#78)"
+  },
+  "pose_pck": {
+   "status": "needs ground-truth labels (#78)"
+  }
+ },
+ "runs": {
+  "records": [],
+  "summary": {
+   "status": "unavailable",
+   "reason": "no run records with label 'baseline-live' in benchmarks/Korea_vs_Czechia_WC26_03a40712/runs.jsonl"
+  }
+ },
+ "score_runtime_s": 14.74
+}

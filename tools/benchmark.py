@@ -232,12 +232,44 @@ class Tracks:
             for key, info in pm.get("players", {}).items():
                 for t in info.get("track_ids", []):
                     self.ident[int(t)] = (key, info.get("team"))
+        self.active = self._active_intervals(pm, lo, hi)
+        self.n_active = {t: sum(b - a + 1 for a, b in iv) for t, iv in self.active.items()}
         self.in_win = self.players["frame"].between(lo, hi).to_numpy()
         self.ident_mask = self.players["track_id"].isin(list(self.ident)).to_numpy()
+        # rows inside their identity's on-pitch time (substitutions, halves)
+        self.on_pitch = np.zeros(len(self.players), bool)
+        fr = self.players["frame"].to_numpy()
+        tid_all = self.players["track_id"].to_numpy()
+        for t, iv in self.active.items():
+            sel = tid_all == t
+            ok = np.zeros(int(sel.sum()), bool)
+            f = fr[sel]
+            for a, b in iv:
+                ok |= (f >= a) & (f <= b)
+            self.on_pitch[np.flatnonzero(sel)[ok]] = True
         # real detections in the window, ignored tracks (officials, off-pitch) left out
         self.det_mask = ((self.status_code == STATUSES.index("detected")) & self.in_win
                          & ~self.players["track_id"].isin(list(self.ignored)).to_numpy())
         self.ident_det = self.players[self.det_mask & self.ident_mask]
+
+    def _active_intervals(self, pm, lo, hi):
+        """Frames each identity can be expected on the pitch: the window, cut to
+        the match periods (halves) when player_map lists them, and to the
+        player's substitution on/off frames. Without this a substitute counts
+        as 'unknown' for the whole match."""
+        periods = []
+        for p in ((pm or {}).get("periods") or {}).values():
+            if isinstance(p, dict) and p.get("start_frame") is not None and p.get("end_frame") is not None:
+                periods.append((max(lo, int(p["start_frame"])), min(hi, int(p["end_frame"]))))
+        periods = sorted(p for p in periods if p[0] <= p[1]) or [(lo, hi)]
+        out = {}
+        players = (pm or {}).get("players", {})
+        for t, (key, _) in self.ident.items():
+            info = players.get(key, {})
+            a = max(lo, int(info["on"]["frame"])) if isinstance(info.get("on"), dict) else lo
+            b = min(hi, int(info["off"]["frame"]) - 1) if isinstance(info.get("off"), dict) else hi
+            out[t] = [(max(a, p0), min(b, p1)) for p0, p1 in periods if max(a, p0) <= min(b, p1)]
+        return out
 
 
 # --------------------------------------------------------------------------
@@ -287,7 +319,7 @@ def coverage(T):
     from gap_status import STATUSES, summarize
     if not T.ident:
         return unavailable("player_map.json has no identities")
-    m = T.in_win & T.ident_mask
+    m = T.in_win & T.ident_mask & T.on_pitch
     tid = T.players["track_id"].to_numpy()[m].astype(np.int64)
     code = T.status_code[m].astype(np.int64)
     keep = code >= 0
@@ -296,13 +328,14 @@ def coverage(T):
 
     def row(tids):
         c = {s: sum(counts.get((t, s), 0) for t in tids) for s in STATUSES[:3]}
-        total = T.n_frames * len(tids)
+        total = sum(T.n_active.get(t, T.n_frames) for t in tids)
         c["unknown"] = max(int(total - sum(c.values())), 0)
         return {"player_frames": total, "frames_by_status": c,
                 "share_by_status": {k: _share(v, total) for k, v in c.items()}}
 
-    out = {"definition": "player-frames of the identities over the window, by gap_status.py status; "
-                         "unknown = window frames with no row"}
+    out = {"definition": "player-frames of the identities over their on-pitch time (window cut to the "
+                         "periods and substitution on/off frames), by gap_status.py status; "
+                         "unknown = on-pitch frames with no row"}
     all_ids = sorted(T.ident)
     out["overall"] = row(all_ids)
     out["detected_share"] = out["overall"]["share_by_status"]["detected"]
@@ -355,11 +388,19 @@ def identity(inp, T, H, vmax=8.0):
     if not isinstance(H, pd.DataFrame):
         out["links"] = H if isinstance(H, dict) else unavailable("identity_links.parquet missing")
     else:
+        # The anchored (named-player) solve doesn't run the perturbation
+        # re-solves, so stability is NaN throughout: "0 fragile" would be false.
+        has_stab = bool(np.isfinite(pd.to_numeric(H["stability"], errors="coerce")).any()) if len(H) else False
+
         def rates(h):
             n = len(h)
-            return {"links": n, "fragile": int(h["fragile"].sum()), "fragile_share": _share(h["fragile"].sum(), n),
-                    "implausible": int(h["implausible"].sum()),
-                    "implausible_share": _share(h["implausible"].sum(), n)}
+            r = {"links": n, "fragile": int(h["fragile"].sum()) if has_stab else None,
+                 "fragile_share": _share(h["fragile"].sum(), n) if has_stab else None,
+                 "implausible": int(h["implausible"].sum()),
+                 "implausible_share": _share(h["implausible"].sum(), n)}
+            if not has_stab:
+                r["fragile_note"] = "no link stability in identity_links.parquet (anchored solve or --no-stability)"
+            return r
         out["links"] = {"vmax_mps": vmax, **rates(H),
                         "per_team": {t: rates(H[H["team"] == t]) for t in TEAMS}}
     if T is not None:
