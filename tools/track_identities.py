@@ -1317,12 +1317,12 @@ def main():
     parser.add_argument("--partial-max-gap-s", type=float, default=120.0,
                         help="fill_partial: longest player gap a piece of another tracklet may fill (issue #94)")
     parser.add_argument("--partial-rounds", type=int, default=10, help="fill_partial: rounds (one piece per gap per round)")
-    parser.add_argument("--partial-cone", action="store_true",
+    parser.add_argument("--partial-cone", action=argparse.BooleanOptionalAction, default=True,
                         help="fill_partial: also offer runs of a free tracklet that stay inside the player's "
-                             "running cone from both ends of his gap (issue #101)")
-    parser.add_argument("--shape-fill-max-s", type=float, default=0.0,
+                             "running cone from both ends of his gap (issue #101; --no-partial-cone = off)")
+    parser.add_argument("--shape-fill-max-s", type=float, default=60.0,
                         help="Bridge outfield gaps longer than --fill-max-s, up to this, by the team shape "
-                             "(gap_status.shape_fill, issue #101; keepers never); 0 = off")
+                             "(gap_status.shape_fill, issue #101; keepers never); 0 = off (the old behaviour)")
     parser.add_argument("--partial-pitch-margin-m", type=float, default=2.0,
                         help="fill_partial: boxes further than this outside the lines are never used (issue #101)")
     parser.add_argument("--partial-cone-min-s", type=float, default=1.0, help="fill_partial: shortest cone piece, s")

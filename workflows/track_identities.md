@@ -362,6 +362,29 @@ python tools/cut_phase_clips.py --match-id <id> --team team_a --shape-selection 
   12/20 before and 11/20 after (noise at this size): the change fills gaps,
   it does not fix who is who. Old behaviour: `--partial-max-gap-s 10
   --partial-rounds 3 --partial-v 7 --partial-slack-m 3`.
+- **Path fill** (`--partial-cone`, issue #101, on by default): a free
+  tracklet in a player's kit often changes person partway in a cluster, so
+  its in-gap part ends nowhere near where he is next seen and the gap-piece
+  rule above refuses it. The cone rule instead offers each run of its boxes
+  that stays inside his running reach from both ends of the gap (where he
+  was last seen and where he's next seen). A run breaks where the box jumps
+  further than anyone runs between frames, keeps hand-offs under the 8 m/s
+  check, and never uses a box more than `--partial-pitch-margin-m` 2 m off
+  the pitch. The first version allowed the 2 m slack on short hand-offs and
+  tripled the implausible count (60 -> 198); fixed. Man City H1: outfield
+  detected 87.0 -> 91.5%, linking gap 6.8 -> 2.2%, hand-offs 60 -> 65,
+  held-out names 42 -> 45/62. Korea: outfield detected 79.4 -> 83.6%, gap
+  8.5 -> 4.2%, hand-offs 183 -> 198.
+- **Team-shape bridging** (`--shape-fill-max-s 60`, issue #101, on by
+  default; `gap_status.shape_fill`): a two-sided outfield gap too long for
+  the smoother (> `--fill-max-s`) is filled with the team's centroid (the
+  teammates detected at that frame) plus his offset from it, blended from
+  his last sighting to his next. It is labelled `interpolated`, reason
+  `shape` in gaps.parquet, and shows orange. Error from hiding real
+  detections: 1.8 / 2.2 / 3.0 m at 10 / 20 / 30 s, against 2.7 / 5.2 / 5.2 m
+  for a straight line. Keepers are never bridged (off camera for long
+  spells). Outfield players with a position: Man City 90.7 -> 99.5%, Korea
+  84.1 -> 97.3%.
 - **Contact swaps** (`contact_swaps.py`, issue #34): this is a proxy for
   identities that swap when two teammates collide. Take each identity's
   average place in the team shape for 3 s before and 3 s after every contact

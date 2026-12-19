@@ -231,6 +231,9 @@ no new model, so it should come before #81–#83.
 | 2026-11-25 | Calibration clips + anchored ILP for named identities (#46) | the plain flow swapped most players between clips |
 | 2026-12-19 | Epic #73 runs as a parent issue with sub-issues; nothing becomes default without a #75 benchmark win | epic instructions |
 | 2026-12-19 | Pose PoC uses ONNX backends (rtmlib/onnxruntime) rather than full MMPose | avoids building mmcv against torch 2.14 / Pascal; to confirm in #76 |
+| 2026-12-19 | Target with Fin: outfield players (keepers excluded) 95% tracked with the right name; linking gap to 0 (#101) | Fin, Telegram; coverage only counts if names are right, checked on held-out anchors (one calibration clip hidden at a time, 62 names on Man City) |
+| 2026-12-19 | Path fill (`--partial-cone`) and team-shape bridging (`--shape-fill-max-s 60`) on by default (#101) | coverage up on both matches, held-out names 42 → 45/62, hand-offs about the same |
+| 2026-12-19 | Re-ID (`--w-reid`) opt-in, not default (#82) | best names (48/62 with the path fill) but costs ~1.7 pp detected and needs a GPU embedding stage not yet in track_periods / the app |
 
 ## 7. Experiment log
 
@@ -244,6 +247,10 @@ One line per experiment: what, where (scratch path), result, kept or dropped.
 | 2026-11-25 | #47 | Kalman/RTS fill ≤3 s; duel fill ≤10 s | p95 0.96 m at 3 s; 9/10 duel fills right | kept |
 | 2026-11-25 | #48 | Duel-partner linking | coverage 83.5 → 84.1%, unidentified tracks 794 → 768 | kept |
 | 2026-11-25 | #51 | Loss breakdown by cause | §2.1 | — |
+| 2026-12-19 | #94 | fill_partial gaps up to 120 s, 10 rounds, reach 6 m/s + 2 m (`tmp-exp/link94`) | Man City detected 80.7 → 83.1%, hand-offs 75 → 60; Korea 72.9 → 76.3%, 249 → 183 | kept (PR #100) |
+| 2026-12-19 | #82 | OSNet-AIN re-ID, team-centred, per-player cost in the anchored ILP (`tmp-exp/reid82`) | same-team rank-1 across clips 60% (chance 9%); held-out names 42 → 47/62 (w 10), 43 (w 1); w 10 costs ~1.5 pp detected | opt-in |
+| 2026-12-19 | #101 | Linking-gap metric; path fill (reach cone, breaks at jumps, 8 m/s-consistent); team-shape bridging (`tmp-exp/gap101`) | Man City outfield detected 87.0 → 91.5%, has a position 90.7 → 99.5%, gap 6.8 → 2.2%, names 45/62; Korea outfield detected 79.4 → 83.6%, has a position 84.1 → 97.3%. First cone version tripled implausible hand-offs (2 m slack at short gaps); fixed | kept, default on |
+| 2026-12-19 | #101 | Bridging error by gap length (hide real detections) | straight line 2.7/5.2/5.2 m vs team shape 1.8/2.2/3.0 m at 10/20/30 s | team shape > 5 s |
 | 2026-11 | #7 | Ball fine-tune on pseudo-labels (yolo26n, 8 epochs, batch 4) | held-out +17% ball-near-player, City possession 58 → 65%; val ball mAP50 0.70 (pseudo-labels, so optimistic) | weights at `runs/ballft/v1`, not default (needs Fin) |
 
 ## 8. Open research questions

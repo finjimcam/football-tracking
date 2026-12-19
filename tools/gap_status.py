@@ -3,7 +3,9 @@ carries a `status`, and position-weighted outputs weight by it.
 
 Status schema (column `status` in tracks.parquet, player rows):
     detected      a real detection (every row track_identities.py writes)
-    interpolated  a short gap filled from the player's own track
+    interpolated  a short gap filled from the player's own track, or (reason
+                  "shape" in gaps.parquet, issue #101) a longer outfield gap
+                  bridged by the team shape (shape_fill)
     absorbed      a duel gap: the player vanished next to another player and
                   re-emerged next to that same player, so for the gap they
                   were hidden "inside" that player's box
@@ -526,7 +528,7 @@ def main():
     ap.add_argument("--reemerge-m", type=float, default=DEFAULTS["reemerge_m"],
                     help="Duel counts as absorbed if seen again this close to the same player")
     ap.add_argument("--vmax", type=float, default=DEFAULTS["vmax"], help="Max speed to bridge a gap, m/s")
-    ap.add_argument("--shape-fill-max-s", type=float, default=0.0,
+    ap.add_argument("--shape-fill-max-s", type=float, default=60.0,
                     help="Bridge outfield gaps longer than --max-fill-s, up to this, by the team shape "
                          "(issue #101); 0 = off")
     ap.add_argument("--calibration", default=None)
