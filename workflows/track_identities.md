@@ -354,7 +354,10 @@ python tools/cut_phase_clips.py --match-id <id> --team team_a --shape-selection 
   (`tools/benchmark.py`, reused tracklets, Man City H1): detected 80.7% ->
   83.1%, unknown 16.0% -> 13.3%, implausible hand-offs 75 -> 60,
   unidentified tracks 908 -> 671, anchors 62/62. The looser 7 m/s + 3 m
-  reach got 83.5% but 88 implausible hand-offs, so it was not kept. With the
+  reach got 83.5% but 88 implausible hand-offs, so it was not kept. Korea v
+  Czechia, whole match through track_periods.py: detected 72.9% -> 76.3%,
+  implausible hand-offs 249 -> 183, unidentified tracks 3867 -> 2546,
+  anchors 34/36 both; identities stage 1555 s -> 1692 s (+9%). With the
   middle calibration clip's 20 names held out, those names came out right
   12/20 before and 11/20 after (noise at this size): the change fills gaps,
   it does not fix who is who. Old behaviour: `--partial-max-gap-s 10
