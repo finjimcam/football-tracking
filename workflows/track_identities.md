@@ -374,6 +374,22 @@ python tools/cut_phase_clips.py --match-id <id> --team team_a --shape-selection 
   it, 47 at w 10 (43 at w 1), with fewer implausible hand-offs (60 -> 47-51)
   but ~1.5 pp less detected. With #101's path fill: 48/62. Not yet run per
   period by track_periods.py.
+- **Alternative tracklet builders** (issue #83, opt-in `--tracklet-builder`):
+  `bytetrack`, `botsort`, `ocsort`, `deepocsort` feed the cached boxes into the
+  Ultralytics trackers (`tools/tracklet_builders.py`; botsort/deepocsort get
+  camera-motion compensation from the frame homographies, no video decode)
+  instead of the Hungarian pitch-plane builder; everything after the tracklets
+  is unchanged. `--tracklets-only` builds + caches the tracklets and stops.
+  Turn `--no-trk-fuse-score` on: with fuse_score the low detector confidences
+  push IoU costs over the gate and tracklets halve in length. Man City H1
+  (`tmp-exp/trk83`), held-out names /62 and outfield detected: hungarian 45,
+  91.5%, 65 implausible; bytetrack (match 0.9, buffer 60) 45, 89.6%, 59;
+  botsort 43, 90.4%, 61; botsort (0.9/60) 42, 89.1%, 54; ocsort (+byte) 46,
+  89.4%, 74; all others 61/62 anchors (an anchored box left untracked). The
+  IoU trackers are kit-blind (22-28% of tracklets mix teams before the kit
+  split vs 14%) and leave ~2 pp more boxes untracked. No win: hungarian stays
+  the default. Don't `--reuse-tracklets` across builders (the cache doesn't
+  record which one built it).
 - **Path fill** (`--partial-cone`, issue #101, on by default): a free
   tracklet in a player's kit often changes person partway in a cluster, so
   its in-gap part ends nowhere near where he is next seen and the gap-piece

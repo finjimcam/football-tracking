@@ -61,6 +61,7 @@ Usage:
     python tools/track_identities.py --match-id <id>
 """
 import argparse
+import time
 from collections import Counter, deque
 
 import numpy as np
@@ -74,6 +75,7 @@ from identity_anchors import anchors_path, load_anchors  # noqa: E402
 from identity_anchors import apply as apply_anchors  # noqa: E402
 from identity_anchors import resolve as resolve_anchors  # noqa: E402
 from identity_anchors import split_conflicts, team_pins  # noqa: E402
+from tracklet_builders import BUILDERS, build_tracklets_mot  # noqa: E402
 
 TEAMS = ("team_a", "team_b")
 KIT_LABELS = ("team_a", "team_b", "gk_a", "gk_b", "official")
@@ -1380,6 +1382,26 @@ def main():
     parser.add_argument("--reid-cap-s", type=float, default=20.0, help="Cap on the tracklet length the re-ID cost scales with, s")
     parser.add_argument("--dump-link-graph", default=None, metavar="DIR",
                         help="Write each team's linking input (tracklets, pins, partners) to DIR (diagnosis)")
+    parser.add_argument("--tracklet-builder", default="hungarian", choices=BUILDERS,
+                        help="Tracker that builds the tracklets the linker chains (issue #83). hungarian (default): "
+                             "pitch-plane matching with a kit penalty. bytetrack / botsort / ocsort / deepocsort: "
+                             "the Ultralytics trackers on the image boxes (botsort and deepocsort with camera-motion "
+                             "compensation from the frame homographies). Experimental: see the workflow")
+    parser.add_argument("--trk-high", type=float, default=0.25,
+                        help="bytetrack/botsort/ocsort: first-stage confidence (ByteTrack track_high_thresh)")
+    parser.add_argument("--trk-low", type=float, default=0.1, help="... second-stage confidence (track_low_thresh)")
+    parser.add_argument("--trk-new", type=float, default=None,
+                        help="... confidence to start a track (new_track_thresh; default --new-conf)")
+    parser.add_argument("--trk-buffer", type=int, default=30, help="... frames a lost track is kept (track_buffer)")
+    parser.add_argument("--trk-match", type=float, default=0.8,
+                        help="... association cost gate, 1 - IoU (match_thresh)")
+    parser.add_argument("--trk-fuse-score", action=argparse.BooleanOptionalAction, default=True,
+                        help="... fold the detection confidence into the IoU cost (fuse_score)")
+    parser.add_argument("--trk-inertia", type=float, default=0.2, help="ocsort/deepocsort: velocity-direction weight")
+    parser.add_argument("--trk-use-byte", action="store_true", help="ocsort/deepocsort: ByteTrack's low-score pass")
+    parser.add_argument("--tracklets-only", action="store_true",
+                        help="Build and cache the tracklets (tracklets_cache.parquet), then stop: for tracker "
+                             "experiments")
     parser.add_argument("--reuse-tracklets", action="store_true",
                         help="Reuse tracklets_cache.parquet from the last run: re-run only linking + outputs "
                              "(for tuning the linker in minutes instead of ~15)")
@@ -1414,6 +1436,7 @@ def main():
         p, tl = pd.read_parquet(cache_p), pd.read_parquet(cache_tl)
         print(f"[{a.match_id}] reusing cached tracklets ({len(tl)} tracklets, {len(p)} detections)")
     else:
+        t_stage = time.time()
         p = det[det["class"] == "player"]
         wide = wide_frames(p, a.wide_ratio)
         in_wide = p["frame"].isin(wide).to_numpy()
@@ -1436,6 +1459,8 @@ def main():
         # from its pure tracklets, relabel, then re-track with the cleaner kits.
         def track(kit_penalty):
             a.kit_penalty = kit_penalty
+            if a.tracklet_builder != "hungarian":
+                return track_mot()
             # build_tracklets only uses conf to decide who may start a tracklet: scale
             # wide-view boxes so new_conf_wide there acts as new_conf
             c = p["conf"].to_numpy()
@@ -1445,6 +1470,27 @@ def main():
                 p["kit"].to_numpy(), lambda f: w2i[f], (meta["width"], meta["height"]),
                 lambda f: status.get(f, 0) != 3, fps, a)
 
+        def track_mot():
+            # issue #83: an Ultralytics tracker on the image boxes. It ignores
+            # kits, so pass 2 would repeat pass 1: built once, then reused.
+            if mot_cache:
+                return mot_cache[0]
+            c = p["conf"].to_numpy()
+            c = np.where(p["frame"].isin(wide).to_numpy(), c * a.new_conf / a.new_conf_wide, c)
+            t0 = time.time()
+            out = build_tracklets_mot(
+                a.tracklet_builder, p["frame"].to_numpy(), p[["x1", "y1", "x2", "y2"]].to_numpy(), c,
+                lambda f: status.get(f, 0) != 3, (meta["width"], meta["height"]), a,
+                img_warp=lambda f: (w2i[f] @ npz_H[f - 1] if f in w2i and (f - 1) in npz_H
+                                    and status.get(f, 0) != 3 and status.get(f - 1, 0) != 3 else None))
+            print(f"  {a.tracklet_builder} tracklets: {len(set(out[0][out[0] >= 0].tolist()))} built in "
+                  f"{time.time() - t0:.0f} s")
+            mot_cache.append(out)
+            return out
+
+        mot_cache = []
+        if a.tracklet_builder != "hungarian":
+            npz_H = {int(f): H for f, H in zip(npz["frames"], npz["H"])}
         p["tracklet"], _ = track(a.kit_penalty)
         tl0 = summarize(p, fps, L, W)
         flicker0 = _flicker(tl0)
@@ -1458,6 +1504,10 @@ def main():
               f"{flicker0:.0%} -> {_flicker(tl):.0%}; {n_cuts} tracklet(s) cut at a team flip")
         p.to_parquet(cache_p, index=False)
         tl.to_parquet(cache_tl, index=False)
+        print(f"  tracklet stage ({a.tracklet_builder}): {time.time() - t_stage:.0f} s")
+        if a.tracklets_only:
+            print(f"[{a.match_id}] {len(tl)} tracklets cached in {cache_p} (--tracklets-only: stopping)")
+            return
     if a.kit_split_other:
         ended = dict(zip(tl["tracklet"], tl["ended"]))
         p, _, n_ko = split_by_kit(p, int(p["tracklet"].max()) + 1, other=True)
