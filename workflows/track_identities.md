@@ -115,7 +115,8 @@ python tools/cut_phase_clips.py --match-id <id> --team team_a --shape-selection 
   "pitch" takes in the crowd. Until a view passes, the frames are status 3 and
   the search repeats every `--research-s` (1 s): on a Man City window from
   frame 50000 the first 500 frames stay lost rather than 45 m off. While
-  locked, the grass check runs once a second too. With fewer than 25 line
+  locked, the grass check runs once a second too, with a lower bar (0.85):
+  broadcast graphics over the pitch dip a true view to ~0.94. With fewer than 25 line
   points in view it re-searches every second (before, it never did).
   The ranges used are saved in the calibration file (`"search"`), and later
   runs use them when the flags are left out. Without them, Korea v Czechia's

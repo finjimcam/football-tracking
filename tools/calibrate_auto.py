@@ -67,6 +67,8 @@ GOOD_FRAC2 = 0.45   # a view whose lines agree this well is trusted
 BAD_FRAC2 = 0.25    # below this (with enough points) the lock is suspect
 TRUST_PTS = 60      # ... and only if this many model points are in view
 GRASS_MIN = 0.96    # ... and only if this share of the projected pitch is grass-coloured
+GRASS_DOUBT = 0.85  # a view already locked is only doubted below this: broadcast graphics over
+                    # the pitch dip a true view to ~0.94, false fits measured <= 0.67
 
 
 class Camera:
@@ -178,7 +180,7 @@ def search_view(dt, valid, cam, model_coarse, model, pan_deg=(-50, 50), tilt_deg
     return refine(dt, valid, cam, (pan, tilt, math.log(f)), model, rounds=3)
 
 
-def grass_share(frame, cam, x, overlay_ok, L, W):
+def grass_share(frame, cam, x, overlay_ok, L, W, boxes=None):
     """Share of the pixels inside the projected pitch (overlays excluded) that
     are grass-coloured (HSV hue 30-90, saturation >= 50, value >= 40).
 
@@ -189,6 +191,10 @@ def grass_share(frame, cam, x, overlay_ok, L, W):
     on both matches (day and night, drinks breaks included); every false view
     that passed the line test scored <= 0.67."""
     region = (projected_pitch_region(cam.H(x), frame.shape[:2], L, W, margin=0.0) > 0) & (overlay_ok > 0)
+    if boxes is not None:
+        h, w = region.shape
+        for x1, y1, x2, y2 in boxes:  # players are not grass
+            region[max(int(y1), 0):min(int(y2) + 1, h), max(int(x1), 0):min(int(x2) + 1, w)] = False
     if not region.any():
         return 0.0
     hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
@@ -425,7 +431,7 @@ def main():
         best = None
         for k, (tr, fr_) in enumerate(tries, 1):
             x, q = search(dt, valid, tr, fr_)
-            if trusted(q, grass_share(fr, cam, x, overlay_ok, L, W), args.grass_min):
+            if trusted(q, grass_share(fr, cam, x, overlay_ok, L, W, bx), args.grass_min):
                 return x, q, True, k
             if best is None or q["frac2"] * q["n"] > best[1]["frac2"] * best[1]["n"]:
                 best = (x, q)
@@ -485,7 +491,7 @@ def main():
             bx = boxes.peek(int(fi))
             dt, valid = frame_evidence(fr, overlay_ok, bx)
             x, q = search(dt, valid, *((seed_tilt, seed_f) if auto_ranges else (None, None)))
-            if q["n"] >= 80 and trusted(q, grass_share(fr, cam, x, overlay_ok, L, W), args.grass_min):
+            if q["n"] >= 80 and trusted(q, grass_share(fr, cam, x, overlay_ok, L, W, bx), args.grass_min):
                 samples.append((dt, valid, x, model))
         before = cam.C.copy()
         cam, _ = self_calibrate(cam, samples, list(zip(seed_data, seed_views)))
@@ -566,7 +572,8 @@ def main():
                 # once a second: a locked view whose pitch has slid onto the stands is
                 # re-searched (once a second), flow-only meanwhile, lost after 5 failed checks
                 since_search = 0
-                grass_fail = grass_fail + 1 if grass_share(fr, cam, x, overlay_ok, L, W) < args.grass_min else 0
+                doubt = min(GRASS_DOUBT, args.grass_min)
+                grass_fail = grass_fail + 1 if grass_share(fr, cam, x, overlay_ok, L, W, bx) < doubt else 0
                 grass_now = grass_fail > 0
             if grass_fail:
                 st = 3 if grass_fail >= 5 else 1

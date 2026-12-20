@@ -71,3 +71,15 @@ def test_seed_ranges_bracket_the_seed_view_like_the_hand_fix():
     tilt, focal = seed_ranges(cam, [np.array([0.0, math.radians(20.7), math.log(2866)])])
     assert np.allclose(tilt, (13.7, 27.7), atol=0.01)
     assert 1400 < focal[0] < 1450 and 5000 < focal[1] < 5020
+
+
+def test_grass_share_leaves_players_out():
+    from calibrate_auto import grass_share
+    cam = Camera(C_TRUE, ROLL, PP)
+    x = np.array([math.radians(0.6), math.radians(21.3), math.log(1619)])
+    img = np.zeros((720, 1280, 3), np.uint8)
+    img[:] = (40, 140, 40)
+    img[400:500, 300:900] = (200, 180, 120)  # a crowd of sky-blue kits
+    ok = np.ones((720, 1280), np.uint8)
+    assert grass_share(img, cam, x, ok, 105, 68) < 0.96
+    assert grass_share(img, cam, x, ok, 105, 68, boxes=[(300, 400, 899, 499)]) > 0.99
