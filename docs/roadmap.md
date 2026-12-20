@@ -65,6 +65,7 @@ stage that rewrites tracks must do the same, or fixes get baked in.
 | Appearance re-ID (#82) | Extra term in `link_edges()` cost (plain flow) and in `shape_costs()` (anchored ILP, `link_anchored()`) | existing flow / ILP stays; flag-gated |
 | Ball trajectory (#85) | `track_ball.py` candidate filter + per-frame pick | `ball_track.parquet`, ball rows of tracks |
 | Pose (#76, #79) | New stage after step 3: reads `load_tracks()` boxes (edits applied), writes `poses.parquet` | must not touch tracks; new artifact key |
+| Pose ground point (#84) | `tools/pose_ground.py` → `pose_ground.parquet`; `track_identities.py --pose-ground` (off by default) | same tracks columns; boxes untouched |
 | Event classifier (#7) | Next to the rules in `detect_events.py` | `events.parquet` |
 | Local AI (#88) | New optional layer that reads finished artifacts only | nothing downstream depends on it |
 
@@ -257,6 +258,8 @@ One line per experiment: what, where (scratch path), result, kept or dropped.
 | 2026-12-19 | #82 | OSNet-AIN re-ID, team-centred, per-player cost in the anchored ILP (`tmp-exp/reid82`) | same-team rank-1 across clips 60% (chance 9%); held-out names 42 → 47/62 (w 10), 43 (w 1); w 10 costs ~1.5 pp detected | opt-in |
 | 2026-12-19 | #101 | Linking-gap metric; path fill (reach cone, breaks at jumps, 8 m/s-consistent); team-shape bridging (`tmp-exp/gap101`) | Man City outfield detected 87.0 → 91.5%, has a position 90.7 → 99.5%, gap 6.8 → 2.2%, names 45/62; Korea outfield detected 79.4 → 83.6%, has a position 84.1 → 97.3%. First cone version tripled implausible hand-offs (2 m slack at short gaps); fixed | kept, default on |
 | 2026-12-19 | #101 | Bridging error by gap length (hide real detections) | straight line 2.7/5.2/5.2 m vs team shape 1.8/2.2/3.0 m at 10/20/30 s | team shape > 5 s |
+| 2026-12-20 | #83 | Ultralytics ByteTrack / BoT-SORT (homography GMC) / OC-SORT / Deep OC-SORT as tracklet builders, linker unchanged (`tmp-exp/trk83`) | defaults fragment (team median 86-125 frames vs 280); `--no-trk-fuse-score` fixes it (278-396). Downstream, held-out names /62 / outfield detected / implausible: hungarian 45 / 91.5% / 65; bytetrack 45 / 89.6% / 59; botsort 43 / 90.4% / 61; botsort loose 42 / 89.1% / 54; ocsort 46 / 89.4% / 74; deepocsort 43 / 89.5% / 64; anchors 62 vs 61/62. Kit-blind IoU trackers mix teams and leave ~2 pp more boxes untracked | opt-in flag only; hungarian default |
+| 2026-12-19 | #84 | Ankle-keypoint ground point vs box bottom-centre (`tmp-exp/pose84`, `eval_jitter.py`): RTMPose-s on the cached tracklet boxes, 60 s every frame (f30000-31499) + 30 s truncation window + half every 5th | plausible both-ankle point on 87% (w1) / 36% (w2) of posed boxes; truncated boxes 18%. Pose rows: HF noise 0.122 → 0.113 m, accel p95 199 → 188 m/s² (every-5 emulation), but a box-smoothing placebo gives 0.116-0.105 / 195; every frame unsmoothed ankle is worse (accel p95 184 → 233). Whole tracks (box where no pose): HF 0.140 → 0.146 m (drop 0.12), 0.160 (drop 0.04). Duel cues: torso facing flips 5.6% of consecutive frames, duel boxes merged → no rule. Downstream (56% of detections re-projected): outfield detected 91.5 → 91.2%, gap 2.2 → 2.5%, implausible 65 → 70, held-out names 45 → 45/62 | flag only (`--pose-ground`), not default |
 | 2026-12-20 | #86 | Calibration review on both matches plus the failed first Korea 2nd-half run (`calibration_report.py`) | Live calibrations are clean: jitter p99 ≤ 0.05 m, no jumps, no weak minutes. The failed run locked onto the wrong view (~50 m off) from frame 1 and held it for the whole half; its summary said 0 lost, median frac2 0.857, because frac2 stays high on the ~5 model points still in view. Off-pitch players flag it from the first minute (91%, then 100%); line agreement alone misses the first 2 minutes. ![](img/calib86_korea_h2_failed_run.png) | tool kept |
 | 2026-12-20 | #86 | Single-frame global search, tested against the live calibrations (9 Man City frames, 10 Korea frames) | the search's best view is wrong on most frames: Man City mid-half 23-34 m off with the seed-centred ranges, 25-43 m with the wide default. Several false fits pass the line test (frac2 0.51-0.77, ~940 points: zoomed-out views with the far touchline on the stands). Old code on a Man City window from f50000: 45 m off for all 3000 frames, \"0 lost\". The full-half runs only worked because the search happened to be right at their first frame | finding |
 | 2026-12-20 | #86 | Grass check: share of the projected pitch that is grass-coloured | true views 0.98-1.00 on both matches (night, drinks breaks); false fits that pass the line test ≤ 0.67 | used as the vet, ≥ 0.96 |
@@ -270,8 +273,13 @@ SoccerNet camera-calibration challenge) are built for broadcast footage with
 cuts and close-ups, where line snapping has no starting view. On these
 fixed-position tactical-camera halves the measured calibration is already
 tight (jitter p99 0.04-0.05 m, no jumps, no drift, line agreement
-p50 0.69-0.76), so a learned model can't gain much there. The one failure
-found was acquiring the first view, and the guard now handles it. Revisit if:
+p50 0.69-0.76), so a learned model can't gain much there. The weak spot is
+acquisition: single-frame chamfer search finds the true view on only about
+a third of frames. That is where a learned detector would help most, since
+it finds the view without a starting guess. The grass vet makes a wrong
+acquisition fail loudly instead of silently: those frames are marked lost,
+and it waits for a frame the search gets right, about 20 s at worst on Man
+City. Revisit if:
 - a new match still fails acquisition with the guard (`calibration_report.py`
   verdict not ok);
 - footage with cuts or replays comes in;

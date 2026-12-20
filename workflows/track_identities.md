@@ -394,6 +394,40 @@ python tools/cut_phase_clips.py --match-id <id> --team team_a --shape-selection 
   it, 47 at w 10 (43 at w 1), with fewer implausible hand-offs (60 -> 47-51)
   but ~1.5 pp less detected. With #101's path fill: 48/62. Not yet run per
   period by track_periods.py.
+- **Alternative tracklet builders** (issue #83, opt-in `--tracklet-builder`):
+  `bytetrack`, `botsort`, `ocsort`, `deepocsort` feed the cached boxes into the
+  Ultralytics trackers (`tools/tracklet_builders.py`; botsort/deepocsort get
+  camera-motion compensation from the frame homographies, no video decode)
+  instead of the Hungarian pitch-plane builder; everything after the tracklets
+  is unchanged. `--tracklets-only` builds + caches the tracklets and stops.
+  Turn `--no-trk-fuse-score` on: with fuse_score the low detector confidences
+  push IoU costs over the gate and tracklets halve in length. Man City H1
+  (`tmp-exp/trk83`), held-out names /62 and outfield detected: hungarian 45,
+  91.5%, 65 implausible; bytetrack (match 0.9, buffer 60) 45, 89.6%, 59;
+  botsort 43, 90.4%, 61; botsort (0.9/60) 42, 89.1%, 54; ocsort (+byte) 46,
+  89.4%, 74; deepocsort (+byte) 43, 89.5%, 64; all others 61/62 anchors (an anchored box left untracked). The
+  IoU trackers are kit-blind (22-28% of tracklets mix teams before the kit
+  split vs 14%) and leave ~2 pp more boxes untracked. No win: hungarian stays
+  the default. Don't `--reuse-tracklets` across builders (the cache doesn't
+  record which one built it).
+- **Pose ground point** (issue #84, EXPERIMENTAL, off by default
+  `--pose-ground`): `tools/pose_ground.py` turns `poses.parquet`
+  (`tools/estimate_pose.py`) into `pose_ground.parquet`, a foot point from
+  the mean of both ankles (score >= 0.3, plausible: in the lower box, below
+  the hips; else the box bottom-centre stays), dropped 0.12 x box height,
+  with the ankle offset interpolated between pose samples <= 10 frames apart.
+  `track_identities.py --pose-ground <file>` rewrites foot_x/foot_y and
+  pitch_x/pitch_y of matching boxes (same columns; with `--reuse-tracklets`
+  only positions change). Man City, proxy measures (no ground truth until
+  #78): on rows that have a pose, high-frequency noise -8% and accel p95 -6%
+  vs the box point, about what plain smoothing of the box point gives; on
+  whole tracks (pose on ~33-41% of rows) it is WORSE (+4% noise) because the
+  point steps where pose coverage starts and stops; truncated boxes (feet
+  off-frame) get no ankles (18% plausible); merged duel boxes are skipped by
+  the pose stage. Downstream (half posed every 5th frame, 56% of detections
+  re-projected): outfield detected 91.5 -> 91.2%, linking gap 2.2 -> 2.5%,
+  implausible hand-offs 65 -> 70, anchors 62/62, held-out names 45 -> 45/62.
+  Not recommended; see docs/roadmap.md section 7.
 - **Path fill** (`--partial-cone`, issue #101, on by default): a free
   tracklet in a player's kit often changes person partway in a cluster, so
   its in-gap part ends nowhere near where he is next seen and the gap-piece
