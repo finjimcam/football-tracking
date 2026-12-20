@@ -106,6 +106,17 @@ python tools/cut_phase_clips.py --match-id <id> --team team_a --shape-selection 
   (Korea v Czechia, seed tilt 20.7 deg / f 2866 px: `14,28` and `1400,5000`
   took the hit rate from 1/16 to ~2/3; the misses are midfield views with
   only the halfway line and circle, which is harmless).
+  Since #86 this is automatic when no ranges are given or saved: the search
+  tries the seed-centred ranges (seed tilt +- 7 deg, focal x0.5-1.75) first,
+  then the wide default. A found view is only taken when its lines agree
+  (frac2 >= 0.45 on >= 60 model points) and the pitch it projects is grass
+  (`--grass-min`, 0.96 of the pixels; 0 turns it off, e.g. for a snowy or
+  brown pitch). False fits put the far touchline on the stands, so their
+  "pitch" takes in the crowd. Until a view passes, the frames are status 3 and
+  the search repeats every `--research-s` (1 s): on a Man City window from
+  frame 50000 the first 500 frames stay lost rather than 45 m off. While
+  locked, the grass check runs once a second too. With fewer than 25 line
+  points in view it re-searches every second (before, it never did).
   The ranges used are saved in the calibration file (`"search"`), and later
   runs use them when the flags are left out. Without them, Korea v Czechia's
   second half locked onto the advertising boards (6% of frames snapped).

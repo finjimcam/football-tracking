@@ -257,8 +257,29 @@ One line per experiment: what, where (scratch path), result, kept or dropped.
 | 2026-12-19 | #82 | OSNet-AIN re-ID, team-centred, per-player cost in the anchored ILP (`tmp-exp/reid82`) | same-team rank-1 across clips 60% (chance 9%); held-out names 42 → 47/62 (w 10), 43 (w 1); w 10 costs ~1.5 pp detected | opt-in |
 | 2026-12-19 | #101 | Linking-gap metric; path fill (reach cone, breaks at jumps, 8 m/s-consistent); team-shape bridging (`tmp-exp/gap101`) | Man City outfield detected 87.0 → 91.5%, has a position 90.7 → 99.5%, gap 6.8 → 2.2%, names 45/62; Korea outfield detected 79.4 → 83.6%, has a position 84.1 → 97.3%. First cone version tripled implausible hand-offs (2 m slack at short gaps); fixed | kept, default on |
 | 2026-12-19 | #101 | Bridging error by gap length (hide real detections) | straight line 2.7/5.2/5.2 m vs team shape 1.8/2.2/3.0 m at 10/20/30 s | team shape > 5 s |
-| 2026-12-20 | #86 | Calibration review on both matches plus the failed first Korea 2nd-half run (`calibration_report.py`) | Live calibrations are clean: jitter p99 ≤ 0.05 m, no jumps, no weak minutes. The failed run locked onto the wrong view (~50 m off) from frame 1 and held it for the whole half; its summary said 0 lost, median frac2 0.857, because frac2 stays high on the ~5 model points still in view. Off-pitch players flag it from the first minute (91%, then 100%); line agreement alone misses the first 2 minutes. ![](img/calib86_korea_h2_failed_run.png) | tool kept; acquisition guard next |
+| 2026-12-20 | #86 | Calibration review on both matches plus the failed first Korea 2nd-half run (`calibration_report.py`) | Live calibrations are clean: jitter p99 ≤ 0.05 m, no jumps, no weak minutes. The failed run locked onto the wrong view (~50 m off) from frame 1 and held it for the whole half; its summary said 0 lost, median frac2 0.857, because frac2 stays high on the ~5 model points still in view. Off-pitch players flag it from the first minute (91%, then 100%); line agreement alone misses the first 2 minutes. ![](img/calib86_korea_h2_failed_run.png) | tool kept |
+| 2026-12-20 | #86 | Single-frame global search, tested against the live calibrations (9 Man City frames, 10 Korea frames) | the search's best view is wrong on most frames: Man City mid-half 23-34 m off with the seed-centred ranges, 25-43 m with the wide default. Several false fits pass the line test (frac2 0.51-0.77, ~940 points: zoomed-out views with the far touchline on the stands). Old code on a Man City window from f50000: 45 m off for all 3000 frames, \"0 lost\". The full-half runs only worked because the search happened to be right at their first frame | finding |
+| 2026-12-20 | #86 | Grass check: share of the projected pitch that is grass-coloured | true views 0.98-1.00 on both matches (night, drinks breaks); false fits that pass the line test ≤ 0.67 | used as the vet, ≥ 0.96 |
+| 2026-12-20 | #86 | Acquisition guard in `calibrate_auto.py`: seed-centred search first; a found view must pass lines (≥ 60 points, frac2 ≥ 0.45) and grass (≥ 0.96), else status 3 and search again in 1 s; grass monitor once a second while locked; re-search every 1 s with < 25 line points (3000-frame windows, scratch) | Korea 2nd-half start with the failed run's settings: 34 m off → 0.05 m (p50) from the hand-tuned run. Man City from f50000: 45 m off \"snapped\" → 500 frames honestly lost, then within 0.10 m (p50) / 0.14 m (p99) of live. Final-code numbers in the PR | kept, default |
 | 2026-11 | #7 | Ball fine-tune on pseudo-labels (yolo26n, 8 epochs, batch 4) | held-out +17% ball-near-player, City possession 58 → 65%; val ball mAP50 0.70 (pseudo-labels, so optimistic) | weights at `runs/ballft/v1`, not default (needs Fin) |
+
+### 7.1 Learned pitch keypoint / line detectors (#86)
+
+Not worth adopting now. Learned detectors (keypoint and line heatmap models, as in the
+SoccerNet camera-calibration challenge) are built for broadcast footage with
+cuts and close-ups, where line snapping has no starting view. On these
+fixed-position tactical-camera halves the measured calibration is already
+tight (jitter p99 0.04-0.05 m, no jumps, no drift, line agreement
+p50 0.69-0.76), so a learned model can't gain much there. The one failure
+found was acquiring the first view, and the guard now handles it. Revisit if:
+- a new match still fails acquisition with the guard (`calibration_report.py`
+  verdict not ok);
+- footage with cuts or replays comes in;
+- it's needed for the first seed: a detector could replace the hand-clicked
+  keyframe.
+
+Any candidate goes through #77 (licence) and is benchmarked with
+`calibration_report.py --compare` against the current run.
 
 ## 8. Open research questions
 
