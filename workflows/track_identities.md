@@ -385,7 +385,7 @@ python tools/cut_phase_clips.py --match-id <id> --team team_a --shape-selection 
   (`tmp-exp/trk83`), held-out names /62 and outfield detected: hungarian 45,
   91.5%, 65 implausible; bytetrack (match 0.9, buffer 60) 45, 89.6%, 59;
   botsort 43, 90.4%, 61; botsort (0.9/60) 42, 89.1%, 54; ocsort (+byte) 46,
-  89.4%, 74; all others 61/62 anchors (an anchored box left untracked). The
+  89.4%, 74; deepocsort (+byte) 43, 89.5%, 64; all others 61/62 anchors (an anchored box left untracked). The
   IoU trackers are kit-blind (22-28% of tracklets mix teams before the kit
   split vs 14%) and leave ~2 pp more boxes untracked. No win: hungarian stays
   the default. Don't `--reuse-tracklets` across builders (the cache doesn't
