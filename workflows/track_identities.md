@@ -109,6 +109,15 @@ python tools/cut_phase_clips.py --match-id <id> --team team_a --shape-selection 
   The ranges used are saved in the calibration file (`"search"`), and later
   runs use them when the flags are left out. Without them, Korea v Czechia's
   second half locked onto the advertising boards (6% of frames snapped).
+  **Check every calibration run** with `tools/calibration_report.py --match-id
+  <id>` (seconds; writes `runs/calibration_report/<id>/`). Don't trust the
+  run's own summary alone: that failed Korea run reported 0 lost frames and a
+  median frac2 of 0.857, because a wrong view still agrees with the few line
+  points left in it. The report's off-pitch check (team players placed off
+  the pitch) caught it from the first minute. Verdict `ok` means no minute
+  with a weak snap, shake over 0.5 m, a one-frame jump over 1.5 m, or most
+  team players off the pitch. Up to ~30% off the pitch in a minute is normal
+  at stoppages (huddles, substitutes warming up). Check alarms with `--render N`.
 - **Identities** (`track_identities.py`): duplicate-box suppression ->
   pitch-space tracklets -> a self-trained team colour model (gradient-boosted
   on pure tracklets) relabels flickering kits -> re-track -> cut tracklets at

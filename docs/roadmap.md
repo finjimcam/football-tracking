@@ -96,6 +96,7 @@ them in one run, on one code version, as the baseline.
 | Measure | Value | When / source |
 |---|---|---|
 | Calibration locked | 70,284 / 70,284 frames | 2026-11-03, workflow |
+| Calibration jitter | p50 0.008 m, p99 0.037 m, no frame-to-frame jumps over 1.5 m; team players off the pitch 1.5% | 2026-12-20, #86 `calibration_report.py` |
 | Player-frames from real detections | 80.3% (+3.1 filled by #47) | 2026-11-25, #51 |
 | Detected coverage after the #48 duel linker | 84.1% | 2026-11-25, #48 |
 | Link stability under perturbation | City 70.5%, Spurs 62.2% (later runs 0.70 / 0.62; overlap-25 variant 0.81 / 0.81) | workflow; #35 runs |
@@ -110,7 +111,10 @@ them in one run, on one code version, as the baseline.
 | Ball fine-tune training | batch 4 at 1280: 3.6 GB VRAM, 41 min on the 1060. Batch 8 needs 5.9 GB (too much) | workflow |
 
 **Korea v Czechia:** tracked both halves with substitutions (#56). No
-benchmark numbers recorded yet.
+tracking benchmark numbers recorded yet. Calibration (#86, both halves,
+179,835 frames): 99.7% snapped, 601 chained wide-view frames, jitter p50
+0.007 m / p99 0.05 m, no jumps, team players off the pitch 2.5% (huddles at
+stoppages and substitutes warming up, checked on the video).
 
 ### 2.1 Where accuracy is lost: biggest first (#51, Man City H1)
 
@@ -159,6 +163,7 @@ detector change (#81).
 | `detect_events.py` | shot / goal recall vs Opta, pass share | `events.json` |
 | `contact_swaps.py` | identity swaps on a fixed contact set, comparable across runs | stdout / JSON |
 | `interp_gaps.py` | hold-out fill error | in tests / reports |
+| `calibration_report.py` | calibration line agreement, weak-snap runs, jitter and jumps in metres, team players off the pitch per minute (an independent check on the snap), distance between two calibration runs (`--compare`) | `runs/calibration_report/<id>/` report.json, per_minute.csv, timeline.png |
 
 **Gaps the epic needs closed (#75, #78):**
 - No single command, and no committed, comparable result file per run.
@@ -252,6 +257,7 @@ One line per experiment: what, where (scratch path), result, kept or dropped.
 | 2026-12-19 | #82 | OSNet-AIN re-ID, team-centred, per-player cost in the anchored ILP (`tmp-exp/reid82`) | same-team rank-1 across clips 60% (chance 9%); held-out names 42 → 47/62 (w 10), 43 (w 1); w 10 costs ~1.5 pp detected | opt-in |
 | 2026-12-19 | #101 | Linking-gap metric; path fill (reach cone, breaks at jumps, 8 m/s-consistent); team-shape bridging (`tmp-exp/gap101`) | Man City outfield detected 87.0 → 91.5%, has a position 90.7 → 99.5%, gap 6.8 → 2.2%, names 45/62; Korea outfield detected 79.4 → 83.6%, has a position 84.1 → 97.3%. First cone version tripled implausible hand-offs (2 m slack at short gaps); fixed | kept, default on |
 | 2026-12-19 | #101 | Bridging error by gap length (hide real detections) | straight line 2.7/5.2/5.2 m vs team shape 1.8/2.2/3.0 m at 10/20/30 s | team shape > 5 s |
+| 2026-12-20 | #86 | Calibration review on both matches plus the failed first Korea 2nd-half run (`calibration_report.py`) | Live calibrations are clean: jitter p99 ≤ 0.05 m, no jumps, no weak minutes. The failed run locked onto the wrong view (~50 m off) from frame 1 and held it for the whole half; its summary said 0 lost, median frac2 0.857, because frac2 stays high on the ~5 model points still in view. Off-pitch players flag it from the first minute (91%, then 100%); line agreement alone misses the first 2 minutes. ![](img/calib86_korea_h2_failed_run.png) | tool kept; acquisition guard next |
 | 2026-11 | #7 | Ball fine-tune on pseudo-labels (yolo26n, 8 epochs, batch 4) | held-out +17% ball-near-player, City possession 58 → 65%; val ball mAP50 0.70 (pseudo-labels, so optimistic) | weights at `runs/ballft/v1`, not default (needs Fin) |
 
 ## 8. Open research questions
