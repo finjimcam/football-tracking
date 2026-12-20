@@ -388,7 +388,10 @@ python tools/cut_phase_clips.py --match-id <id> --team team_a --shape-selection 
   whole tracks (pose on ~33-41% of rows) it is WORSE (+4% noise) because the
   point steps where pose coverage starts and stops; truncated boxes (feet
   off-frame) get no ankles (18% plausible); merged duel boxes are skipped by
-  the pose stage. Not recommended; see docs/roadmap.md section 7.
+  the pose stage. Downstream (half posed every 5th frame, 56% of detections
+  re-projected): outfield detected 91.5 -> 91.2%, linking gap 2.2 -> 2.5%,
+  implausible hand-offs 65 -> 70, anchors 62/62, held-out names 45 -> 45/62.
+  Not recommended; see docs/roadmap.md section 7.
 - **Path fill** (`--partial-cone`, issue #101, on by default): a free
   tracklet in a player's kit often changes person partway in a cluster, so
   its in-gap part ends nowhere near where he is next seen and the gap-piece
