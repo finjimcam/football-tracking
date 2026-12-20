@@ -106,9 +106,30 @@ python tools/cut_phase_clips.py --match-id <id> --team team_a --shape-selection 
   (Korea v Czechia, seed tilt 20.7 deg / f 2866 px: `14,28` and `1400,5000`
   took the hit rate from 1/16 to ~2/3; the misses are midfield views with
   only the halfway line and circle, which is harmless).
+  Since #86 this is automatic when no ranges are given or saved: the search
+  tries the seed-centred ranges (seed tilt +- 7 deg, focal x0.5-1.75) first,
+  then the wide default. A found view is only taken when its lines agree
+  (frac2 >= 0.45 on >= 60 model points) and the pitch it projects is grass
+  (`--grass-min`, 0.96 of the pixels; 0 turns it off, e.g. for a snowy or
+  brown pitch). False fits put the far touchline on the stands, so their
+  "pitch" takes in the crowd. Until a view passes, the frames are status 3 and
+  the search repeats every `--research-s` (1 s): on a Man City window from
+  frame 50000 the first 500 frames stay lost rather than 45 m off. While
+  locked, the grass check runs once a second too, with a lower bar (0.85):
+  broadcast graphics over the pitch dip a true view to ~0.94. With fewer than 25 line
+  points in view it re-searches every second (before, it never did).
   The ranges used are saved in the calibration file (`"search"`), and later
   runs use them when the flags are left out. Without them, Korea v Czechia's
   second half locked onto the advertising boards (6% of frames snapped).
+  **Check every calibration run** with `tools/calibration_report.py --match-id
+  <id>` (seconds; writes `runs/calibration_report/<id>/`). Don't trust the
+  run's own summary alone: that failed Korea run reported 0 lost frames and a
+  median frac2 of 0.857, because a wrong view still agrees with the few line
+  points left in it. The report's off-pitch check (team players placed off
+  the pitch) caught it from the first minute. Verdict `ok` means no minute
+  with a weak snap, shake over 0.5 m, a one-frame jump over 1.5 m, or most
+  team players off the pitch. Up to ~30% off the pitch in a minute is normal
+  at stoppages (huddles, substitutes warming up). Check alarms with `--render N`.
 - **Identities** (`track_identities.py`): duplicate-box suppression ->
   pitch-space tracklets -> a self-trained team colour model (gradient-boosted
   on pure tracklets) relabels flickering kits -> re-track -> cut tracklets at

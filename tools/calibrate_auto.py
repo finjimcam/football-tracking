@@ -23,6 +23,11 @@ itself, so drift can't build up:
      with few visible lines stay stable). If the lines stop agreeing for a
      few frames (cut, heavy occlusion, lost lock) the global search
      re-acquires the view.
+  4. Vet every view the global search finds (issue #86): the lines must
+     agree on enough points and the pitch it projects must be grass (false
+     fits put the far touchline up in the stands); without saved/given ranges the search tries the seed-centred
+     ranges first. An unvetted view is never tracked as "snapped": those
+     frames are status 3 and the search repeats every --research-s.
 
 Quality per frame (stored in the npz and summarised at the end):
   n_pts  - projected model points that fall on valid image area
@@ -60,6 +65,10 @@ TAU = 6.0           # chamfer truncation, px
 EDGE = 6            # ignore model points this close to the image border
 GOOD_FRAC2 = 0.45   # a view whose lines agree this well is trusted
 BAD_FRAC2 = 0.25    # below this (with enough points) the lock is suspect
+TRUST_PTS = 60      # ... and only if this many model points are in view
+GRASS_MIN = 0.96    # ... and only if this share of the projected pitch is grass-coloured
+GRASS_DOUBT = 0.85  # a view already locked is only doubted below this: broadcast graphics over
+                    # the pitch dip a true view to ~0.94, false fits measured <= 0.67
 
 
 class Camera:
@@ -169,6 +178,43 @@ def search_view(dt, valid, cam, model_coarse, model, pan_deg=(-50, 50), tilt_deg
                 best = (s[k], (pan, tilt, fs2[k]))
     pan, tilt, f = best[1]
     return refine(dt, valid, cam, (pan, tilt, math.log(f)), model, rounds=3)
+
+
+def grass_share(frame, cam, x, overlay_ok, L, W, boxes=None):
+    """Share of the pixels inside the projected pitch (overlays excluded) that
+    are grass-coloured (HSV hue 30-90, saturation >= 50, value >= 40).
+
+    The global search's false fits are zoomed-out views that lay the far
+    touchline on the stands or the advertising boards: their lines agree with
+    plenty of white edges (frac2 0.5-0.77 on ~940 points, Man City), but the
+    pitch they project takes in the crowd. Measured (#86): true views 0.98-1.00
+    on both matches (day and night, drinks breaks included); every false view
+    that passed the line test scored <= 0.67."""
+    region = (projected_pitch_region(cam.H(x), frame.shape[:2], L, W, margin=0.0) > 0) & (overlay_ok > 0)
+    if boxes is not None:
+        h, w = region.shape
+        for x1, y1, x2, y2 in boxes:  # players are not grass
+            region[max(int(y1), 0):min(int(y2) + 1, h), max(int(x1), 0):min(int(x2) + 1, w)] = False
+    if not region.any():
+        return 0.0
+    hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
+    g = (hsv[..., 0] >= 30) & (hsv[..., 0] <= 90) & (hsv[..., 1] >= 50) & (hsv[..., 2] >= 40)
+    return float(g[region].mean())
+
+
+def trusted(q, grass=None, grass_min=GRASS_MIN):
+    """A view good enough to (re-)acquire on: lines agree, enough of them, and the pitch it projects is grass."""
+    return (q["n"] >= TRUST_PTS and q["frac2"] >= GOOD_FRAC2
+            and (grass is None or grass >= grass_min))
+
+
+def seed_ranges(cam, views, tilt_pad_deg=7.0, f_lo=0.5, f_hi=1.75):
+    """Search ranges around the hand-clicked seed views (tilt +- 7 deg, focal x0.5-1.75):
+    the same narrowing that fixed Korea's 2nd half by hand (seed 20.7 deg / 2866 px ->
+    14-28 deg / 1400-5000 px)."""
+    tilts = [math.degrees(v[1]) for v in views]
+    fs = [math.exp(v[2]) for v in views]
+    return (min(tilts) - tilt_pad_deg, max(tilts) + tilt_pad_deg), (min(fs) * f_lo, max(fs) * f_hi)
 
 
 # --------------------------------------------------------------------------
@@ -352,6 +398,12 @@ def main():
     parser.add_argument("--search-focal", default=None,
                         help="MIN,MAX focal length in px for the global view search. Default: the calibration "
                              "file's \"search\", else 800,3200")
+    parser.add_argument("--research-s", type=float, default=1.0,
+                        help="Seconds between global searches while no vetted view is locked, or while too few "
+                             "pitch lines are in view for the snap")
+    parser.add_argument("--grass-min", type=float, default=GRASS_MIN,
+                        help="Share of the projected pitch that must look like grass before a searched view is "
+                             "taken (0 = off, e.g. for a snowy or brown pitch)")
     parser.add_argument("--wait-min", type=float, default=30.0,
                         help="How long to wait for a detection chunk that detect_frames.py hasn't written yet")
     parser.add_argument("--config-dir", default="config")
@@ -367,12 +419,28 @@ def main():
     end = args.end_frame if args.end_frame is not None else int(window.get("end_frame", meta["frame_count"] - 1))
     if args.max_frames:
         end = min(end, start + args.max_frames - 1)
-    def search(dt, valid):
-        return search_view(dt, valid, cam, model_coarse, model, tilt_deg=tilt_rng, f_px=f_rng)
+    def search(dt, valid, tilt=None, focal=None):
+        return search_view(dt, valid, cam, model_coarse, model, tilt_deg=tilt or tilt_rng, f_px=focal or f_rng)
+
+    def acquire(fr, bx):
+        """Global search for the view, vetted: (x, q, ok, searches). Without saved or given
+        ranges the seed-centred ranges are tried first, then the wide default."""
+        dt, valid = frame_evidence(fr, overlay_ok, bx)
+        tries = [(seed_tilt, seed_f)] if auto_ranges else []
+        tries.append((tilt_rng, f_rng))
+        best = None
+        for k, (tr, fr_) in enumerate(tries, 1):
+            x, q = search(dt, valid, tr, fr_)
+            if trusted(q, grass_share(fr, cam, x, overlay_ok, L, W, bx), args.grass_min):
+                return x, q, True, k
+            if best is None or q["frac2"] * q["n"] > best[1]["frac2"] * best[1]["n"]:
+                best = (x, q)
+        return best[0], best[1], False, len(tries)
 
     calib_file = Path(args.calibration) if args.calibration else calibration_path(args.match_id, args.config_dir)
     calib = read_json(calib_file)
     saved = calib.get("search") or {}
+    auto_ranges = not (args.search_tilt or args.search_focal or saved)
     tilt_rng = (tuple(float(v) for v in args.search_tilt.split(",")) if args.search_tilt
                 else tuple(saved.get("tilt_deg", (12.0, 36.0))))
     f_rng = (tuple(float(v) for v in args.search_focal.split(",")) if args.search_focal
@@ -392,6 +460,10 @@ def main():
     print(f"[{args.match_id}] seed fit on {len(seed_views)} keyframe(s): landmark error mean {err.mean():.2f} px, "
           f"max {err.max():.2f} px")
     print(f"  camera C = ({cam.C[0]:.1f}, {cam.C[1]:.1f}, {cam.C[2]:.1f}) m, roll {math.degrees(cam.roll):.2f} deg")
+    seed_tilt, seed_f = seed_ranges(cam, seed_views)
+    if auto_ranges:
+        print(f"  no saved search ranges: views are searched around the seed first (tilt {seed_tilt[0]:.0f}-"
+              f"{seed_tilt[1]:.0f} deg, focal {seed_f[0]:.0f}-{seed_f[1]:.0f} px), then over the default ranges")
 
     boxes = BoxSource(args.match_id, args.tmp_dir, start, wait_min=args.wait_min)
     print("  player boxes for masking: " + ("detections.parquet" if boxes.complete else
@@ -416,9 +488,10 @@ def main():
             fr = read(int(fi))
             if fr is None:
                 continue
-            dt, valid = frame_evidence(fr, overlay_ok, boxes.peek(int(fi)))
-            x, q = search(dt, valid)
-            if q["frac2"] >= GOOD_FRAC2 and q["n"] >= 80:
+            bx = boxes.peek(int(fi))
+            dt, valid = frame_evidence(fr, overlay_ok, bx)
+            x, q = search(dt, valid, *((seed_tilt, seed_f) if auto_ranges else (None, None)))
+            if q["n"] >= 80 and trusted(q, grass_share(fr, cam, x, overlay_ok, L, W, bx), args.grass_min):
                 samples.append((dt, valid, x, model))
         before = cam.C.copy()
         cam, _ = self_calibrate(cam, samples, list(zip(seed_data, seed_views)))
@@ -435,7 +508,10 @@ def main():
     status = np.zeros(n, np.int8)
     cap.set(cv2.CAP_PROP_POS_FRAMES, start)
     prev_small, prev_valid_small, x_prev, x_prev2 = None, None, None, None
-    bad_run, t0, searches = 0, time.time(), 0
+    bad_run, few_run, t0, searches = 0, 0, time.time(), 0
+    fps = float(meta.get("fps", 25.0))
+    research_every = max(1, int(round(fps * args.research_s)))  # while unlocked / with too few lines in view
+    locked, since_search, grass_fail = False, 0, 0
     S = np.diag([0.5, 0.5, 1.0])
     S_inv = np.linalg.inv(S)
     for k in range(n):
@@ -450,11 +526,24 @@ def main():
         small = cv2.resize(gray, (shape[1] // 2, shape[0] // 2), interpolation=cv2.INTER_AREA)
         bx = boxes.get(fi)
         st = 0
-        if x_prev is None:
-            dt, valid = frame_evidence(fr, overlay_ok, bx)
-            x, q = search(dt, valid)
-            searches += 1
-            st = 2
+        since_search += 1
+        if x_prev is None or (not locked and since_search >= research_every):
+            # (Re-)acquire. Until a vetted view is found the frames are status 3 (a guess):
+            # the first run of Korea's 2nd half took an unvetted first view and kept it.
+            xs, qs, ok_, n_s = acquire(fr, bx)
+            searches += n_s
+            since_search = 0
+            if ok_ or x_prev is None:
+                x, q = xs, qs
+            else:
+                x, q = x_prev, qs  # keep the last guess; the stored quality is the failed search's
+            st = 2 if ok_ else 3
+            if ok_ and not locked:
+                print(f"  locked at frame {fi}: frac2 {q['frac2']:.2f}, {q['n']} model points", flush=True)
+            locked, bad_run, few_run, grass_fail = ok_, 0, 0, 0
+        elif not locked:
+            st = 3  # tracked from an unvetted view: a guess until the next search finds one
+            x, q = x_prev, {"n": 0, "frac2": 0.0, "med": TAU}
         else:
             Hfl, _ = pair_homography(prev_small, small, prev_valid_small)  # cur -> prev (half res)
             if Hfl is not None:
@@ -468,17 +557,31 @@ def main():
             x, q = refine(dt, valid, cam, x_pred, model, prior=x_pred)
             if q["n"] < 25:
                 st = 1  # too few lines in view: the flow prediction carries it
+                few_run += 1
             elif q["frac2"] < BAD_FRAC2:
                 bad_run += 1
+                few_run = 0
                 st = 1
             else:
-                bad_run = 0
-            if Hfl is None or bad_run >= 3:
-                dt_full, valid_full = frame_evidence(fr, overlay_ok, bx)
-                xs, qs = search(dt_full, valid_full)
-                searches += 1
-                if qs["frac2"] >= GOOD_FRAC2 and qs["n"] >= 60:
-                    x, q, st, bad_run = xs, qs, 2, 0
+                bad_run = few_run = 0
+            # Re-search on a lost flow link, on poor agreement, and - new - every
+            # --research-s while too few lines are in view: before, a view with
+            # under 25 points never triggered a search and could drift for ever.
+            grass_now = False
+            if since_search >= research_every and args.grass_min > 0 and q["n"] >= 25:
+                # once a second: a locked view whose pitch has slid onto the stands is
+                # re-searched (once a second), flow-only meanwhile, lost after 5 failed checks
+                since_search = 0
+                doubt = min(GRASS_DOUBT, args.grass_min)
+                grass_fail = grass_fail + 1 if grass_share(fr, cam, x, overlay_ok, L, W, bx) < doubt else 0
+                grass_now = grass_fail > 0
+            if grass_fail:
+                st = 3 if grass_fail >= 5 else 1
+            if Hfl is None or bad_run >= 3 or grass_now or (few_run and few_run % research_every == 0):
+                xs, qs, ok_, n_s = acquire(fr, bx)
+                searches += n_s
+                if ok_:
+                    x, q, st, bad_run, few_run, grass_fail = xs, qs, 2, 0, 0, 0
                 elif bad_run >= 25:
                     st = 3
         params[k], q_n[k], q_frac[k], q_med[k], status[k] = x, q["n"], q["frac2"], q["med"], st
@@ -505,12 +608,18 @@ def main():
     np.savez_compressed(npz_path, frames=np.arange(start, end + 1), H=Hs, params=params,
                         n_pts=q_n, frac2=q_frac, med_px=q_med, status=status)
     counts = {s: int((status == s).sum()) for s in range(4)}
+    longest_flow = 0
+    for s_ in (1, 3):
+        idx = np.where(status == s_)[0]
+        if len(idx):
+            longest_flow = max(longest_flow, max(len(r) for r in np.split(idx, np.where(np.diff(idx) != 1)[0] + 1)))
     summary = {
         "frames": n, "start_frame": start, "end_frame": end,
         "snapped": counts[0], "flow_only": counts[1], "reacquired": counts[2], "lost": counts[3],
         "median_frac2": round(float(np.median(q_frac)), 3),
         "frac2_below_0.25": round(float((q_frac < 0.25).mean()), 4),
         "global_searches": searches,
+        "longest_unsnapped_s": round(longest_flow / fps, 1),
     }
     calib["mode"] = "dynamic"
     calib["frame_homographies"] = Path(npz_path).as_posix()  # same on Windows and Linux
@@ -527,6 +636,9 @@ def main():
           f"median frac2 {summary['median_frac2']}")
     if counts[3]:
         print("WARNING: some frames lost lock - positions there are unreliable (status 3 in the npz)")
+    if longest_flow / fps > 30:
+        print(f"WARNING: {longest_flow / fps:.0f} s in a row without a line snap - check this run with "
+              "tools/calibration_report.py")
 
 
 if __name__ == "__main__":

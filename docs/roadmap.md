@@ -97,6 +97,7 @@ them in one run, on one code version, as the baseline.
 | Measure | Value | When / source |
 |---|---|---|
 | Calibration locked | 70,284 / 70,284 frames | 2026-11-03, workflow |
+| Calibration jitter | p50 0.008 m, p99 0.037 m, no frame-to-frame jumps over 1.5 m; team players off the pitch 1.5% | 2026-12-20, #86 `calibration_report.py` |
 | Player-frames from real detections | 80.3% (+3.1 filled by #47) | 2026-11-25, #51 |
 | Detected coverage after the #48 duel linker | 84.1% | 2026-11-25, #48 |
 | Link stability under perturbation | City 70.5%, Spurs 62.2% (later runs 0.70 / 0.62; overlap-25 variant 0.81 / 0.81) | workflow; #35 runs |
@@ -111,7 +112,10 @@ them in one run, on one code version, as the baseline.
 | Ball fine-tune training | batch 4 at 1280: 3.6 GB VRAM, 41 min on the 1060. Batch 8 needs 5.9 GB (too much) | workflow |
 
 **Korea v Czechia:** tracked both halves with substitutions (#56). No
-benchmark numbers recorded yet.
+tracking benchmark numbers recorded yet. Calibration (#86, both halves,
+179,835 frames): 99.7% snapped, 601 chained wide-view frames, jitter p50
+0.007 m / p99 0.05 m, no jumps, team players off the pitch 2.5% (huddles at
+stoppages and substitutes warming up, checked on the video).
 
 ### 2.1 Where accuracy is lost: biggest first (#51, Man City H1)
 
@@ -160,6 +164,7 @@ detector change (#81).
 | `detect_events.py` | shot / goal recall vs Opta, pass share | `events.json` |
 | `contact_swaps.py` | identity swaps on a fixed contact set, comparable across runs | stdout / JSON |
 | `interp_gaps.py` | hold-out fill error | in tests / reports |
+| `calibration_report.py` | calibration line agreement, weak-snap runs, jitter and jumps in metres, team players off the pitch per minute (an independent check on the snap), distance between two calibration runs (`--compare`) | `runs/calibration_report/<id>/` report.json, per_minute.csv, timeline.png |
 
 **Gaps the epic needs closed (#75, #78):**
 - No single command, and no committed, comparable result file per run.
@@ -255,7 +260,34 @@ One line per experiment: what, where (scratch path), result, kept or dropped.
 | 2026-12-19 | #101 | Bridging error by gap length (hide real detections) | straight line 2.7/5.2/5.2 m vs team shape 1.8/2.2/3.0 m at 10/20/30 s | team shape > 5 s |
 | 2026-12-20 | #83 | Ultralytics ByteTrack / BoT-SORT (homography GMC) / OC-SORT / Deep OC-SORT as tracklet builders, linker unchanged (`tmp-exp/trk83`) | defaults fragment (team median 86-125 frames vs 280); `--no-trk-fuse-score` fixes it (278-396). Downstream, held-out names /62 / outfield detected / implausible: hungarian 45 / 91.5% / 65; bytetrack 45 / 89.6% / 59; botsort 43 / 90.4% / 61; botsort loose 42 / 89.1% / 54; ocsort 46 / 89.4% / 74; deepocsort 43 / 89.5% / 64; anchors 62 vs 61/62. Kit-blind IoU trackers mix teams and leave ~2 pp more boxes untracked | opt-in flag only; hungarian default |
 | 2026-12-19 | #84 | Ankle-keypoint ground point vs box bottom-centre (`tmp-exp/pose84`, `eval_jitter.py`): RTMPose-s on the cached tracklet boxes, 60 s every frame (f30000-31499) + 30 s truncation window + half every 5th | plausible both-ankle point on 87% (w1) / 36% (w2) of posed boxes; truncated boxes 18%. Pose rows: HF noise 0.122 → 0.113 m, accel p95 199 → 188 m/s² (every-5 emulation), but a box-smoothing placebo gives 0.116-0.105 / 195; every frame unsmoothed ankle is worse (accel p95 184 → 233). Whole tracks (box where no pose): HF 0.140 → 0.146 m (drop 0.12), 0.160 (drop 0.04). Duel cues: torso facing flips 5.6% of consecutive frames, duel boxes merged → no rule. Downstream (56% of detections re-projected): outfield detected 91.5 → 91.2%, gap 2.2 → 2.5%, implausible 65 → 70, held-out names 45 → 45/62 | flag only (`--pose-ground`), not default |
+| 2026-12-20 | #86 | Calibration review on both matches plus the failed first Korea 2nd-half run (`calibration_report.py`) | Live calibrations are clean: jitter p99 ≤ 0.05 m, no jumps, no weak minutes. The failed run locked onto the wrong view (~50 m off) from frame 1 and held it for the whole half; its summary said 0 lost, median frac2 0.857, because frac2 stays high on the ~5 model points still in view. Off-pitch players flag it from the first minute (91%, then 100%); line agreement alone misses the first 2 minutes. ![](img/calib86_korea_h2_failed_run.png) | tool kept |
+| 2026-12-20 | #86 | Single-frame global search, tested against the live calibrations (9 Man City frames, 10 Korea frames) | the search's best view is wrong on most frames: Man City mid-half 23-34 m off with the seed-centred ranges, 25-43 m with the wide default. Several false fits pass the line test (frac2 0.51-0.77, ~940 points: zoomed-out views with the far touchline on the stands). Old code on a Man City window from f50000: 45 m off for all 3000 frames, \"0 lost\". The full-half runs only worked because the search happened to be right at their first frame | finding |
+| 2026-12-20 | #86 | Grass check: share of the projected pitch that is grass-coloured | true views 0.98-1.00 on both matches (night, drinks breaks); false fits that pass the line test ≤ 0.67 | used as the vet, ≥ 0.96 |
+| 2026-12-20 | #86 | Acquisition guard in `calibrate_auto.py`: seed-centred search first; a found view must pass lines (≥ 60 points, frac2 ≥ 0.45) and grass (≥ 0.96), else status 3 and search again in 1 s; grass monitor once a second while locked; re-search every 1 s with < 25 line points (3000-frame windows, scratch) | Korea 2nd-half start with the failed run's settings: 34 m off → 0.05 m (p50) from the hand-tuned run. Man City from f50000: 45 m off \"snapped\" → 500 frames honestly lost, then within 0.09 m (p50) / 0.14 m (p99) of live. From the half start (f1151) new = old within 0.008 m (both ~0.14 m from live: self-calibration on a 3000-frame window). One false grass alarm (a broadcast score graphic over the pitch, 0.94) led to a lower bar (0.85) for views already locked and player boxes left out of the count | kept, default |
 | 2026-11 | #7 | Ball fine-tune on pseudo-labels (yolo26n, 8 epochs, batch 4) | held-out +17% ball-near-player, City possession 58 → 65%; val ball mAP50 0.70 (pseudo-labels, so optimistic) | weights at `runs/ballft/v1`, not default (needs Fin) |
+
+### 7.1 Learned pitch keypoint / line detectors (#86)
+
+Not worth adopting now. Learned detectors (keypoint and line heatmap models, as in the
+SoccerNet camera-calibration challenge) are built for broadcast footage with
+cuts and close-ups, where line snapping has no starting view. On these
+fixed-position tactical-camera halves the measured calibration is already
+tight (jitter p99 0.04-0.05 m, no jumps, no drift, line agreement
+p50 0.69-0.76), so a learned model can't gain much there. The weak spot is
+acquisition: single-frame chamfer search finds the true view on only about
+a third of frames. That is where a learned detector would help most, since
+it finds the view without a starting guess. The grass vet makes a wrong
+acquisition fail loudly instead of silently: those frames are marked lost,
+and it waits for a frame the search gets right, about 20 s at worst on Man
+City. Revisit if:
+- a new match still fails acquisition with the guard (`calibration_report.py`
+  verdict not ok);
+- footage with cuts or replays comes in;
+- it's needed for the first seed: a detector could replace the hand-clicked
+  keyframe.
+
+Any candidate goes through #77 (licence) and is benchmarked with
+`calibration_report.py --compare` against the current run.
 
 ## 8. Open research questions
 
