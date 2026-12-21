@@ -1353,7 +1353,7 @@ def consolidate_runs(p, tl, fps, L, W, seam_f=2, seam_m=1.0, ctx_s=120.0, rounds
         ids = [int(i) for i, t in team_of.items() if t == team and i >= 0 and i not in (1, 101)]
         if not ids:
             continue
-        m = np.flatnonzero((tk_all >= 0) & on & (np.isin(row_ident, ids) | ((row_ident < 0) & (kit == team))))
+        m = np.flatnonzero((tk_all >= 0) & (np.isin(row_ident, ids) | ((row_ident < 0) & (kit == team) & on)))
         new, n, _ = _consolidate_team(fr_all[m], tk_all[m].astype(int), xy_all[m], row_ident[m], pinned_tk, fps,
                                       seam_f, seam_m, ctx_s, rounds)
         new_ident[m] = new
@@ -1366,7 +1366,7 @@ def consolidate_runs(p, tl, fps, L, W, seam_f=2, seam_m=1.0, ctx_s=120.0, rounds
         seen = np.zeros(len(p), bool)
         for team in ("team_a", "team_b"):
             ids = [int(i) for i, t in team_of.items() if t == team and i >= 0 and i not in (1, 101)]
-            seen |= (tk_all >= 0) & on & (np.isin(row_ident, ids) | ((row_ident < 0) & (kit == team)))
+            seen |= (tk_all >= 0) & (np.isin(row_ident, ids) | ((row_ident < 0) & (kit == team) & on))
         h = pd.DataFrame({"tk": tk_all[hit], "f": fr_all[hit],
                           "v": np.where(seen[hit], new_ident[hit], np.nan)}, index=hit).sort_values(["tk", "f"])
         h["v"] = h.groupby("tk")["v"].transform(lambda s: s.ffill().bfill())
