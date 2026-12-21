@@ -442,6 +442,24 @@ python tools/cut_phase_clips.py --match-id <id> --team team_a --shape-selection 
   detected 87.0 -> 91.5%, linking gap 6.8 -> 2.2%, hand-offs 60 -> 65,
   held-out names 42 -> 45/62. Korea: outfield detected 79.4 -> 83.6%, gap
   8.5 -> 4.2%, hand-offs 183 -> 198.
+- **Consolidation** (`--consolidate`, issue #101, on by default): the gap
+  fills above give each player's gap the part of a free tracklet that fits
+  it, one gap at a time, so one person's unbroken tracker track can end up
+  shared: a piece named i, a free middle, a piece named j, each starting the
+  frame after the last, a few cm apart. On Man City 89% of the free boxes
+  left in a team's kit were such seamless continuations. `consolidate_runs`
+  joins pieces that continue each other (`--seam-f 2` frames, `--seam-m 1.0`
+  m) into runs and gives a run holding free and named boxes whole to one
+  player named on it; his other pieces in the run's span are freed, or
+  handed to the other player named on it where that player has none. It is
+  kept only if it adds named player-frames and gives no player it touches a
+  jump (>= 3 m at > 8 m/s) he didn't already have within 2 minutes. Anchors
+  never change hands, keepers are left alone, and a free box only counts for
+  a team if its tracklet is mostly that kit (a referee's track with a few
+  team reads stays free). Changed pieces become new tracklets with link
+  `consolidated`. Man City H1: outfield detected 91.46 -> 91.68%, linking
+  gap 2.19 -> 2.00%, hand-offs 65 -> 66, held-out names 45 -> 46/62. Korea:
+  detected 83.67 -> 84.24%, gap 4.17 -> 3.59%, hand-offs 198 -> 196.
 - **Team-shape bridging** (`--shape-fill-max-s 60`, issue #101, on by
   default; `gap_status.shape_fill`): a two-sided outfield gap too long for
   the smoother (> `--fill-max-s`) is filled with the team's centroid (the

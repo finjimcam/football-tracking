@@ -1334,9 +1334,9 @@ def consolidate_runs(p, tl, fps, L, W, seam_f=2, seam_m=1.0, ctx_s=120.0, rounds
     tracklets never change hands; keepers are left alone. Rows that change
     hands become new tracklets (link "consolidated"). Returns (p, tl, runs).
 
-    Prototype on Man City H1 / Korea: linking gap 2.19% -> 1.89% and
-    4.17% -> 3.43%, implausible hand-offs and anchors unchanged, held-out
-    names 45/62 -> 46/62."""
+    Man City H1 / Korea: linking gap 2.19% -> 2.00% and 4.17% -> 3.59%,
+    implausible hand-offs 65 -> 66 and 198 -> 196, anchors unchanged,
+    held-out names 45/62 -> 46/62."""
     ident_of = dict(zip(tl["tracklet"], tl["identity"]))
     team_of = dict(zip(tl["identity"], tl["team"]))
     pinned_tk = set(tl.loc[tl["link"] == "anchor", "tracklet"].astype(int))
