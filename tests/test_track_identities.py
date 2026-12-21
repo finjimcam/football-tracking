@@ -409,3 +409,82 @@ def test_duel_partners_can_be_limited_to_opponents():
     _, p, fps = _duel_scene()
     assert set(T.duel_partners(p, [0], fps, allowed={9})) == {0}
     assert T.duel_partners(p, [0], fps, allowed={5, 6}) == {}
+
+
+def _runs_fixture(pieces, ident, anchors=()):
+    """pieces: {tracklet: (frames, x(f), y(f))}; ident: {tracklet: identity or -1}."""
+    rows = [(f, t, fx(f), fy(f)) for t, (fr, fx, fy) in pieces.items() for f in fr]
+    p = pd.DataFrame(rows, columns=["frame", "tracklet", "pitch_x", "pitch_y"]).assign(kit="team_a", conf=0.9)
+    tl = T.summarize(p, 25.0, 105.0, 68.0)
+    tl["identity"] = tl["tracklet"].map(ident)
+    tl["team"] = np.where(tl["identity"] >= 0, "team_a", "")
+    tl["link"] = np.where(tl["tracklet"].isin(list(anchors)), "anchor", "anchored")
+    return p, tl
+
+
+def _owner(p, tl):
+    return p["tracklet"].map(dict(zip(tl["tracklet"], tl["identity"])))
+
+
+def _swap_pieces():
+    # person P runs along y=30 for 0-299, the tracker cut into 0 | 9 | 1 (seamless);
+    # person Q along y=50, seen 0-120 (tracklet 3) and 200-299 (tracklet 4).
+    # The linker named 0 and 4 as player 5, 3 and 1 as player 6, and left 9 free.
+    px = lambda f: 10 + f / 10  # noqa: E731
+    return {0: (range(0, 100), px, lambda f: 30.0), 9: (range(100, 200), px, lambda f: 30.0),
+            1: (range(200, 300), px, lambda f: 30.0),
+            3: (range(0, 121), px, lambda f: 50.0), 4: (range(200, 300), px, lambda f: 50.0)}
+
+
+def test_consolidate_gives_a_shared_tracker_track_to_one_player_and_swaps_the_other():
+    """#101: one person's unbroken track split between players 5 and 6, its
+    middle free. After: each person is one player throughout, nothing free."""
+    p, tl = _runs_fixture(_swap_pieces(), {0: 5, 9: -1, 1: 6, 3: 6, 4: 5})
+    p2, tl2, n = T.consolidate_runs(p, tl, 25.0, 105.0, 68.0)
+    assert n == 1
+    own = _owner(p2, tl2)
+    on_p, on_q = own[p2["pitch_y"] == 30.0], own[p2["pitch_y"] == 50.0]
+    assert on_p.nunique() == 1 and on_q.nunique() == 1
+    assert {on_p.iat[0], on_q.iat[0]} == {5, 6}
+    assert (tl2.loc[tl2["identity"] >= 0, "n"].sum()) == len(p2)
+    assert set(tl2.loc[tl2["link"] == "consolidated", "identity"]) <= {5, 6}
+
+
+def test_consolidate_never_moves_anchors():
+    p, tl = _runs_fixture(_swap_pieces(), {0: 5, 9: -1, 1: 6, 3: 6, 4: 5}, anchors=(0, 1))
+    _, tl2, n = T.consolidate_runs(p, tl, 25.0, 105.0, 68.0)
+    assert n == 0 and tl2.equals(tl)
+
+
+def test_consolidate_takes_the_free_middle_and_drops_a_far_piece():
+    """Player 5 on both sides of a free seamless middle, but holding a piece
+    30 m away inside it (someone else): the middle becomes his, that piece free."""
+    px = lambda f: 10 + f / 10  # noqa: E731
+    pieces = {0: (range(0, 100), px, lambda f: 30.0), 9: (range(100, 200), px, lambda f: 30.0),
+              1: (range(200, 300), px, lambda f: 30.0), 7: (range(130, 161), px, lambda f: 60.0)}
+    p, tl = _runs_fixture(pieces, {0: 5, 9: -1, 1: 5, 7: 5})
+    p2, tl2, n = T.consolidate_runs(p, tl, 25.0, 105.0, 68.0)
+    assert n == 1
+    own = _owner(p2, tl2)
+    assert (own[p2["pitch_y"] == 30.0] == 5).all() and (own[p2["pitch_y"] == 60.0] < 0).all()
+
+
+def test_consolidate_leaves_a_gap_it_cannot_explain():
+    """A free piece 3 m from where the named one ended is not a seamless continuation."""
+    px = lambda f: 10 + f / 10  # noqa: E731
+    pieces = {0: (range(0, 100), px, lambda f: 30.0), 9: (range(100, 200), px, lambda f: 33.0)}
+    p, tl = _runs_fixture(pieces, {0: 5, 9: -1})
+    _, _, n = T.consolidate_runs(p, tl, 25.0, 105.0, 68.0)
+    assert n == 0
+
+
+def test_consolidate_does_not_hand_a_referee_track_to_a_player():
+    """A free track that continues player 5's seamlessly but is mostly the
+    officials' kit (a few frames read as team_a) stays free, all of it."""
+    px = lambda f: 10 + f / 10  # noqa: E731
+    pieces = {0: (range(0, 100), px, lambda f: 30.0), 9: (range(100, 400), px, lambda f: 30.0)}
+    p, tl = _runs_fixture(pieces, {0: 5, 9: -1})
+    p.loc[(p["tracklet"] == 9) & (p["frame"] >= 105), "kit"] = "official"
+    p2, tl2, n = T.consolidate_runs(p, tl, 25.0, 105.0, 68.0)
+    assert n == 0
+    assert (_owner(p2, tl2)[p2["frame"] >= 100] < 0).all()

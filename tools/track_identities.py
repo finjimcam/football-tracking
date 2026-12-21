@@ -49,8 +49,10 @@ re-runs in minutes - tune and re-run freely.
    onto its chains afterwards couldn't fix that. Then: a tracklet named as two
    players is cut between the names; loose team tracklets go to the one
    off-screen player who can reach them and fits the shape
-   (assign_by_elimination); and the part of a duplicate/neighbour tracklet
-   that bridges a player's gap becomes his (fill_partial).
+   (assign_by_elimination); the part of a duplicate/neighbour tracklet
+   that bridges a player's gap becomes his (fill_partial); and pieces that
+   continue each other seamlessly - one tracker track that fill_partial
+   shared out between players - go whole to one of them (consolidate_runs).
 
 Output track_id scheme: team_a players 1-11 (1 = GK), team_b 101-111
 (101 = GK), everything else 10000 + tracklet. Officials and people living
@@ -1195,6 +1197,222 @@ def fill_partial(p, tl, fps, L, W, max_gap_s=120.0, v_m_s=6.0, slack_m=2.0, min_
     return p, tl, total
 
 
+def _implausible_steps(fr, xy, fps, v_m_s=8.0, min_m=3.0):
+    """Frames where a sighting is >= min_m at > v_m_s from the one before
+    (verify_tracking's hand-off test); one sighting per frame."""
+    if len(fr) < 2:
+        return set()
+    o = np.argsort(fr, kind="stable")
+    f, q = fr[o], xy[o]
+    keep = np.r_[True, np.diff(f) > 0]
+    f, q = f[keep], q[keep]
+    d = np.hypot(*np.diff(q, axis=0).T)
+    return set(f[1:][(d >= min_m) & (d > v_m_s * np.diff(f) / fps)].tolist())
+
+
+def _consolidate_team(fr, tk, xy, ident, pinned_tk, fps, seam_f=2, seam_m=1.0, ctx_s=120.0, rounds=3):
+    """consolidate_runs for one team's rows; returns (new ident per row, runs moved, rows gained)."""
+    ident = ident.copy()
+    order = np.argsort(fr, kind="stable")
+    f_sorted = fr[order]
+
+    def between(s, e):
+        i, j = np.searchsorted(f_sorted, [s, e + 1])
+        return order[i:j]
+
+    o = np.lexsort((fr, tk))
+    cut = np.flatnonzero(np.diff(tk[o])) + 1
+    by_tk = {int(tk[g[0]]): g for g in np.split(o, cut) if len(g)}
+    t_ids = np.array(list(by_tk))
+    st_f = np.array([fr[g[0]] for g in by_tk.values()])
+    st_xy = np.array([xy[g[0]] for g in by_tk.values()]).reshape(-1, 2)
+    so = np.argsort(st_f, kind="stable")
+    # seamless links A -> B: B starts within seam_f frames after A ends, within seam_m metres;
+    # a start claimed by two ends keeps the nearer
+    prv = {}
+    for t, g in by_tk.items():
+        fe, pe = fr[g[-1]], xy[g[-1]]
+        i, j = np.searchsorted(st_f[so], [fe + 1, fe + seam_f + 1])
+        c = so[i:j]
+        if not len(c):
+            continue
+        d = np.hypot(*(st_xy[c] - pe).T)
+        b = int(np.argmin(d))
+        u = int(t_ids[c[b]])
+        if d[b] <= seam_m and u != t and (u not in prv or prv[u][1] > d[b]):
+            prv[u] = (t, d[b])
+    nxt = {t: u for u, (t, _) in prv.items()}
+    runs, seen = [], set()
+    for t in by_tk:
+        if t in prv or t in seen:
+            continue
+        run = [t]
+        while run[-1] in nxt and nxt[run[-1]] not in seen:
+            run.append(nxt[run[-1]])
+        seen.update(run)
+        if len(run) > 1:
+            runs.append(run)
+    moved_tot = gain_tot = 0
+    for _ in range(rounds):
+        moved = 0
+        for run in runs:
+            ix = np.concatenate([by_tk[t] for t in run])
+            named = ident[ix] >= 0
+            free_n = int((~named).sum())
+            ids_on = set(ident[ix][named].tolist())
+            if not free_n or not ids_on:
+                continue
+            s, e = int(fr[ix].min()), int(fr[ix].max())
+            pinned = {int(ident[by_tk[t][0]]) for t in run if t in pinned_tk}
+            w = between(s, e)
+            wctx = between(s - ctx_s * fps, e + ctx_s * fps)
+            best = None
+            for c in sorted(ids_on):
+                if pinned - {c}:
+                    continue  # an anchor on this run names someone else
+                mine = w[(ident[w] == c) & ~np.isin(tk[w], run)]
+                if np.isin(tk[mine], list(pinned_tk)).any():
+                    continue
+                for j in [None] + sorted(ids_on - {c}):
+                    new = ident.copy()
+                    new[mine] = -1
+                    new[ix] = c
+                    handed = 0
+                    if j is not None:
+                        # swap: c's rows pushed out of the run's span go to j where j has none now
+                        give = mine[~np.isin(fr[mine], fr[w][new[w] == j])]
+                        if not len(give):
+                            continue
+                        new[give] = j
+                        handed = len(give)
+                    gain = free_n - len(mine) + handed
+                    if gain <= 0:
+                        continue
+                    touched = set(ident[ix][named].tolist()) | {c}
+                    fixed, ok = 0, True
+                    for i2 in touched:  # no player may get a jump he didn't have
+                        m0, m1 = wctx[ident[wctx] == i2], wctx[new[wctx] == i2]
+                        b0 = _implausible_steps(fr[m0], xy[m0], fps)
+                        b1 = _implausible_steps(fr[m1], xy[m1], fps)
+                        if b1 - b0:
+                            ok = False
+                            break
+                        fixed += len(b0 - b1)
+                    if not ok:
+                        continue
+                    if best is None or (gain, fixed) > best[0]:
+                        best = ((gain, fixed), new)
+            if best is None:
+                continue
+            ident = best[1]
+            moved += 1
+            gain_tot += best[0][0]
+        moved_tot += moved
+        if not moved:
+            break
+    return ident, moved_tot, gain_tot
+
+
+def consolidate_runs(p, tl, fps, L, W, seam_f=2, seam_m=1.0, ctx_s=120.0, rounds=3, pitch_margin_m=2.0):
+    """One tracker track, one player (issue #101).
+
+    fill_partial gives each player's gap the part of a free tracklet that fits
+    it, one gap at a time, so one person's unbroken track can end up shared:
+    a piece named i, then a free middle, then a piece named j, each starting
+    the frame after the last ends, a few cm apart. On Man City H1 that was
+    ~37% of the linking gap; another ~21% was i on both sides with a
+    different piece of his in the middle, and ~85% of those named neighbours
+    were fill_partial pieces.
+
+    Pieces that continue each other seamlessly (next starts <= seam_f frames
+    after, within seam_m metres) are joined into runs. A run holding free
+    and named rows is tried whole for each player named on it: his other
+    rows inside the run's span are freed, or (swap) handed to the other
+    player named on it where that player now has none. The best try is kept
+    only if it adds named player-frames and gives no player it touches
+    a jump (>= 3 m at > 8 m/s) he didn't already have, within +-ctx_s. Anchor
+    tracklets never change hands; keepers are left alone. Rows that change
+    hands become new tracklets (link "consolidated"). Returns (p, tl, runs).
+
+    Man City H1 / Korea: linking gap 2.19% -> 2.00% and 4.17% -> 3.59%,
+    implausible hand-offs 65 -> 66 and 198 -> 196, anchors unchanged,
+    held-out names 45/62 -> 46/62."""
+    ident_of = dict(zip(tl["tracklet"], tl["identity"]))
+    team_of = dict(zip(tl["identity"], tl["team"]))
+    pinned_tk = set(tl.loc[tl["link"] == "anchor", "tracklet"].astype(int))
+    tk_all = p["tracklet"].to_numpy()
+    row_ident = pd.Series(tk_all).map(ident_of).fillna(-1).astype(int).to_numpy()
+    new_ident = row_ident.copy()
+    fr_all = p["frame"].to_numpy()
+    xy_all = p[["pitch_x", "pitch_y"]].to_numpy()
+    kit = p["kit"].astype(str).to_numpy()
+    # a free row is a candidate for a team only if its tracklet is mostly that kit: four
+    # team_a reads on the referee's track must not hand the referee to a team_a player
+    kc = (pd.DataFrame({"tk": tk_all, "kit": kit}).value_counts().reset_index(name="n")
+          .sort_values("n", kind="stable").drop_duplicates("tk", keep="last"))
+    kit = pd.Series(tk_all).map(dict(zip(kc["tk"], kc["kit"]))).astype(str).to_numpy()
+    on = ((xy_all[:, 0] >= -pitch_margin_m) & (xy_all[:, 0] <= L + pitch_margin_m)
+          & (xy_all[:, 1] >= -pitch_margin_m) & (xy_all[:, 1] <= W + pitch_margin_m))
+    total = 0
+    for team in ("team_a", "team_b"):
+        ids = [int(i) for i, t in team_of.items() if t == team and i >= 0 and i not in (1, 101)]
+        if not ids:
+            continue
+        m = np.flatnonzero((tk_all >= 0) & (np.isin(row_ident, ids) | ((row_ident < 0) & (kit == team) & on)))
+        new, n, _ = _consolidate_team(fr_all[m], tk_all[m].astype(int), xy_all[m], row_ident[m], pinned_tk, fps,
+                                      seam_f, seam_m, ctx_s, rounds)
+        new_ident[m] = new
+        total += n
+    changed = new_ident != row_ident
+    if changed.any():
+        # rows of a changed tracklet that weren't looked at (off the pitch, another kit
+        # read) follow the nearest looked-at row of the same tracklet, so no scraps stay behind
+        hit = np.flatnonzero(np.isin(tk_all, np.unique(tk_all[changed])))
+        seen = np.zeros(len(p), bool)
+        for team in ("team_a", "team_b"):
+            ids = [int(i) for i, t in team_of.items() if t == team and i >= 0 and i not in (1, 101)]
+            seen |= (tk_all >= 0) & (np.isin(row_ident, ids) | ((row_ident < 0) & (kit == team) & on))
+        h = pd.DataFrame({"tk": tk_all[hit], "f": fr_all[hit],
+                          "v": np.where(seen[hit], new_ident[hit], np.nan)}, index=hit).sort_values(["tk", "f"])
+        h["v"] = h.groupby("tk")["v"].transform(lambda s: s.ffill().bfill())
+        ok = h["v"].notna()
+        new_ident[h.index[ok]] = h.loc[ok, "v"].astype(int).to_numpy()
+        # a follower never lands in a frame where its new owner already has a row
+        fol = np.flatnonzero(~seen & (new_ident != row_ident) & (new_ident >= 0))
+        if len(fol):
+            own = np.flatnonzero((new_ident >= 0) & ~np.isin(np.arange(len(p)), fol))
+            have = set(zip(new_ident[own].tolist(), fr_all[own].tolist()))
+            clash = np.array([(a, b) in have for a, b in zip(new_ident[fol].tolist(), fr_all[fol].tolist())])
+            new_ident[fol[clash]] = row_ident[fol[clash]]
+        changed = new_ident != row_ident
+    if not changed.any():
+        return p, tl, 0
+    # every tracklet with a row that changed hands: split into runs of one owner, each a new tracklet
+    nxt = int(max(p["tracklet"].max(), tl["tracklet"].max())) + 1
+    trk = tk_all.copy()
+    hit = np.isin(tk_all, np.unique(tk_all[changed]))
+    rows = np.flatnonzero(hit)
+    rows = rows[np.lexsort((fr_all[rows], tk_all[rows]))]
+    seg = np.r_[True, (np.diff(tk_all[rows]) != 0) | (np.diff(new_ident[rows]) != 0)]
+    seg_id = np.cumsum(seg) - 1 + nxt
+    trk[rows] = seg_id
+    owner = dict(zip(seg_id, new_ident[rows]))
+    p = p.assign(tracklet=trk)
+    touched = set(np.unique(tk_all[rows]).tolist())
+    keep = tl[~tl["tracklet"].isin(touched)]
+    fresh = summarize(p[p["tracklet"].isin(set(seg_id.tolist()))], fps, L, W)
+    for col in tl.columns:
+        if col not in fresh.columns:
+            fresh[col] = np.nan if tl[col].dtype.kind == "f" else ("" if tl[col].dtype == object else -1)
+    fresh["identity"] = [int(owner[t]) for t in fresh["tracklet"]]
+    fresh["team"] = [team_of.get(int(owner[t]), "") if owner[t] >= 0 else "" for t in fresh["tracklet"]]
+    fresh["link"] = ["consolidated" if owner[t] >= 0 else "" for t in fresh["tracklet"]]
+    if "ended" in tl.columns:
+        fresh["ended"] = "consolidated"
+    tl = pd.concat([keep, fresh[tl.columns]], ignore_index=True)
+    return p, tl, total
+
+
 # --------------------------------------------------------------------------
 # 6. Role-inferred names
 # --------------------------------------------------------------------------
@@ -1375,6 +1593,14 @@ def main():
     parser.add_argument("--partial-cone-min-s", type=float, default=1.0, help="fill_partial: shortest cone piece, s")
     parser.add_argument("--partial-v", type=float, default=6.0, help="fill_partial: running speed for the reach test, m/s")
     parser.add_argument("--partial-slack-m", type=float, default=2.0, help="fill_partial: slack on the reach test, m")
+    parser.add_argument("--consolidate", action=argparse.BooleanOptionalAction, default=True,
+                        help="After fill_partial, give each run of seamlessly continuing pieces (one tracker "
+                             "track) whole to one player when that names more boxes and adds no implausible "
+                             "step (issue #101; --no-consolidate = off)")
+    parser.add_argument("--seam-m", type=float, default=1.0,
+                        help="consolidate: furthest a piece may start from where the last one ended, m")
+    parser.add_argument("--seam-f", type=int, default=2,
+                        help="consolidate: most frames between the end of one piece and the start of the next")
     parser.add_argument("--w-reid", type=float, default=0.0,
                         help="Weight of the appearance (re-ID) cost in the anchored solve, per second of "
                              "tracklet; needs tracklet_embeddings.npz from tools/embed_tracklets.py (issue #82). 0 = off")
@@ -1726,6 +1952,10 @@ def main():
                                cone_min_rows=int(round(a.partial_cone_min_s * fps)),
                                pitch_margin_m=a.partial_pitch_margin_m)
     print(f"  {n_pc} piece(s) of other tracklets given to the player whose gap they bridge")
+    if a.consolidate:
+        p, tl, n_cr = consolidate_runs(p, tl, fps, L, W, seam_f=a.seam_f, seam_m=a.seam_m,
+                                       pitch_margin_m=a.partial_pitch_margin_m)
+        print(f"  {n_cr} seamless run(s) of pieces given whole to one player (issue #101)")
 
     # 4b. names (role-inferred), then the analyst's manual anchors (issue #16)
     prov = p.assign(track_id=p["tracklet"].map(dict(zip(tl["tracklet"], tl["identity"]))).fillna(-1).astype(int))
