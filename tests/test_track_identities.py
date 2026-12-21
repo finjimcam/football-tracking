@@ -476,3 +476,15 @@ def test_consolidate_leaves_a_gap_it_cannot_explain():
     p, tl = _runs_fixture(pieces, {0: 5, 9: -1})
     _, _, n = T.consolidate_runs(p, tl, 25.0, 105.0, 68.0)
     assert n == 0
+
+
+def test_consolidate_does_not_hand_a_referee_track_to_a_player():
+    """A free track that continues player 5's seamlessly but is mostly the
+    officials' kit (a few frames read as team_a) stays free, all of it."""
+    px = lambda f: 10 + f / 10  # noqa: E731
+    pieces = {0: (range(0, 100), px, lambda f: 30.0), 9: (range(100, 400), px, lambda f: 30.0)}
+    p, tl = _runs_fixture(pieces, {0: 5, 9: -1})
+    p.loc[(p["tracklet"] == 9) & (p["frame"] >= 105), "kit"] = "official"
+    p2, tl2, n = T.consolidate_runs(p, tl, 25.0, 105.0, 68.0)
+    assert n == 0
+    assert (_owner(p2, tl2)[p2["frame"] >= 100] < 0).all()

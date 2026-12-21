@@ -1346,6 +1346,11 @@ def consolidate_runs(p, tl, fps, L, W, seam_f=2, seam_m=1.0, ctx_s=120.0, rounds
     fr_all = p["frame"].to_numpy()
     xy_all = p[["pitch_x", "pitch_y"]].to_numpy()
     kit = p["kit"].astype(str).to_numpy()
+    # a free row is a candidate for a team only if its tracklet is mostly that kit: four
+    # team_a reads on the referee's track must not hand the referee to a team_a player
+    kc = (pd.DataFrame({"tk": tk_all, "kit": kit}).value_counts().reset_index(name="n")
+          .sort_values("n", kind="stable").drop_duplicates("tk", keep="last"))
+    kit = pd.Series(tk_all).map(dict(zip(kc["tk"], kc["kit"]))).astype(str).to_numpy()
     on = ((xy_all[:, 0] >= -pitch_margin_m) & (xy_all[:, 0] <= L + pitch_margin_m)
           & (xy_all[:, 1] >= -pitch_margin_m) & (xy_all[:, 1] <= W + pitch_margin_m))
     total = 0
@@ -1372,6 +1377,13 @@ def consolidate_runs(p, tl, fps, L, W, seam_f=2, seam_m=1.0, ctx_s=120.0, rounds
         h["v"] = h.groupby("tk")["v"].transform(lambda s: s.ffill().bfill())
         ok = h["v"].notna()
         new_ident[h.index[ok]] = h.loc[ok, "v"].astype(int).to_numpy()
+        # a follower never lands in a frame where its new owner already has a row
+        fol = np.flatnonzero(~seen & (new_ident != row_ident) & (new_ident >= 0))
+        if len(fol):
+            own = np.flatnonzero((new_ident >= 0) & ~np.isin(np.arange(len(p)), fol))
+            have = set(zip(new_ident[own].tolist(), fr_all[own].tolist()))
+            clash = np.array([(a, b) in have for a, b in zip(new_ident[fol].tolist(), fr_all[fol].tolist())])
+            new_ident[fol[clash]] = row_ident[fol[clash]]
         changed = new_ident != row_ident
     if not changed.any():
         return p, tl, 0
