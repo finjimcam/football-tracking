@@ -738,6 +738,19 @@ Local only (`.gitignore`: footage and anything cut from it):
   Kit-aware duplicate suppression (keep overlapping opposite kits) rescued
   < 0.01 boxes per frame: the hidden player's box reads the front player's
   shirt. Treat the duel case downstream (gap filling), not in the detector.
+- **The ball as a player (issue #109)**: the detector sometimes calls the
+  ball, or a ball-sized object such as a pitchside camera, a person, and a
+  player's track can run onto it. `ball_boxes()` drops a person box before
+  tracking when both its sides are under `--ball-ratio` 0.5 x the frame's
+  median person height and it overlaps a ball detection (IoU >= 0.1). A
+  player standing over the ball is several times its size and stays. Man
+  City H1: 2 boxes, Korea: 279, all checked on the picture, none a person;
+  benchmarks unchanged. It does not catch an object the ball detector
+  misses: the physio's bag at Man City f64000-64131 still carries a name.
+  Rules tried for that and dropped: drop every ball-sized box, unname a
+  still ball-sized box in the wrong kit, re-ID similarity. Each also hit
+  crouching or cut-off players. Bags and cones go into the detector
+  retrain (#81).
 - **Kit colour flicker**: distant sky-blue washes towards white at 720p;
   hard thresholds left 22% of tracklets team-mixed. The self-trained colour
   model + flip-cutting brought that to ~5%.

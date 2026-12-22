@@ -26,6 +26,20 @@ def test_suppress_duplicates_keeps_the_most_confident_box():
     assert len(out) == 2 and set(out["conf"]) == {0.6, 0.9}
 
 
+def test_ball_boxes_drops_the_ball_but_not_the_player_over_it():
+    # frame 1: four ~30 px players; one box is the 8 px ball (on a ball detection),
+    # one player stands over the ball (overlaps it, but player-sized)
+    p = pd.DataFrame({"frame": [1, 1, 1, 1, 1], "conf": [0.5] * 5,
+                      "x1": [100, 200, 300, 400, 500], "y1": [50, 50, 50, 50, 60],
+                      "x2": [112, 212, 312, 412, 508], "y2": [80, 80, 80, 80, 68]})
+    balls = pd.DataFrame({"frame": [1, 1, 2], "x1": [501, 404, 501], "y1": [61, 74, 61],
+                          "x2": [507, 410, 507], "y2": [67, 80, 67]})
+    hit = T.ball_boxes(p, balls)
+    assert hit.tolist() == [False, False, False, False, True]
+    assert not T.ball_boxes(p, balls, ratio=0).any()
+    assert not T.ball_boxes(p, balls[balls["frame"] == 2]).any()  # a ball in another frame doesn't count
+
+
 def test_kit_colour_rules():
     det = pd.DataFrame({
         "shirt_L": [200, 240, 50, 150, np.nan], "shirt_a": [118, 120, 124, 156, np.nan],
