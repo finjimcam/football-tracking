@@ -118,6 +118,43 @@ def suppress_duplicates(p, iou_thresh=0.6):
     return p[keep].reset_index(drop=True)
 
 
+def ball_boxes(p, balls, ratio=0.5, min_iou=0.1):
+    """Issue #109: person boxes that are really the ball. A box counts when
+    both its sides are under `ratio` x the frame's median person height and
+    it overlaps a `sports ball` detection of the same frame by IoU >=
+    `min_iou`. A player standing over the ball, or crouched to place it for
+    a corner, is several times the ball's size, so he isn't caught.
+    On Man City v Spurs and Korea v Czechia every box this catches is the
+    ball or a ball-sized object the detector also called a ball (a pitchside
+    camera, a yellow bib): 2 + 279 boxes, 13 of which had carried a
+    player's name. A still object the ball detector misses (the physio's
+    bag at Man City f64000-64131) is left to the detector retrain (#81).
+    Returns a boolean mask over p's rows."""
+    if p.empty or balls.empty or ratio <= 0:
+        return np.zeros(len(p), bool)
+    fr = p["frame"].to_numpy()
+    b = p[["x1", "y1", "x2", "y2"]].to_numpy(dtype=float)
+    h, w = b[:, 3] - b[:, 1], b[:, 2] - b[:, 0]
+    med = pd.Series(h).groupby(fr).transform("median").to_numpy()
+    small = np.flatnonzero(np.maximum(w, h) < ratio * med)
+    if not len(small):
+        return np.zeros(len(p), bool)
+    m = pd.DataFrame({"row": small, "frame": fr[small]}).merge(
+        pd.DataFrame({"frame": balls["frame"].to_numpy(), "bx1": balls["x1"].to_numpy(dtype=float),
+                      "by1": balls["y1"].to_numpy(dtype=float), "bx2": balls["x2"].to_numpy(dtype=float),
+                      "by2": balls["y2"].to_numpy(dtype=float)}), on="frame")
+    if m.empty:
+        return np.zeros(len(p), bool)
+    q = b[m["row"].to_numpy()]
+    ix = np.clip(np.minimum(q[:, 2], m["bx2"]) - np.maximum(q[:, 0], m["bx1"]), 0, None)
+    iy = np.clip(np.minimum(q[:, 3], m["by2"]) - np.maximum(q[:, 1], m["by1"]), 0, None)
+    inter = ix * iy
+    union = (q[:, 2] - q[:, 0]) * (q[:, 3] - q[:, 1]) + (m["bx2"] - m["bx1"]) * (m["by2"] - m["by1"]) - inter
+    hit = np.zeros(len(p), bool)
+    hit[m["row"].to_numpy()[(inter / (union + 1e-9)).to_numpy() >= min_iou]] = True
+    return hit
+
+
 def kit_colour(det, extra=()):
     """Colour class per detection from detect_frames.py's shirt Lab median.
     Thresholds were set on this broadcast's crops (see the workflow):
@@ -1503,6 +1540,9 @@ def main():
                         help="Metres added for a kit mismatch (pass 1, rule-based kits)")
     parser.add_argument("--kit-penalty-2", type=float, default=2.5,
                         help="Kit mismatch cost in pass 2, once kits come from the learned colour model")
+    parser.add_argument("--ball-ratio", type=float, default=0.5,
+                        help="Drop person boxes that are the ball: both sides under this x the frame's median "
+                             "person height and overlapping a ball detection (issue #109). 0 keeps them")
     parser.add_argument("--dup-iou", type=float, default=0.6,
                         help="Same-frame person boxes overlapping more than this are one player (keep the "
                              "most confident). Raise together with detect_frames.py --iou, or the hidden "
@@ -1668,6 +1708,17 @@ def main():
         # Linking experiments: skip the ~10-minute tracking passes.
         p, tl = pd.read_parquet(cache_p), pd.read_parquet(cache_tl)
         print(f"[{a.match_id}] reusing cached tracklets ({len(tl)} tracklets, {len(p)} detections)")
+        on_ball = ball_boxes(p, balls, a.ball_ratio)
+        if on_ball.any():
+            ended = dict(zip(tl["tracklet"], tl["ended"]))
+            touched = set(p.loc[on_ball, "tracklet"].tolist()) - {-1}
+            p = p[~on_ball].reset_index(drop=True)
+            tl = tl[~tl["tracklet"].isin(touched)]
+            fresh = summarize(p[p["tracklet"].isin(touched)], fps, L, W)
+            if len(fresh):  # tracklets that were nothing but the ball are gone
+                fresh["ended"] = fresh["tracklet"].map(ended)
+                tl = pd.concat([tl, fresh[tl.columns]], ignore_index=True)
+            print(f"  dropped {int(on_ball.sum())} ball-sized person boxes on a ball detection (issue #109)")
         if pose_ground is not None:
             p, n_pg = apply_pose_ground(p, pose_ground, calib)
             ended = dict(zip(tl["tracklet"], tl["ended"]))
@@ -1684,6 +1735,9 @@ def main():
         if wide:
             print(f"  {len(wide)} zoomed-out wide-view frame(s) (median box < {a.wide_ratio:g} x the match's): confidence "
                   f"thresholds {a.min_conf_wide}/{a.new_conf_wide} there instead of {a.min_conf}/{a.new_conf}")
+        on_ball = ball_boxes(p, balls, a.ball_ratio)
+        p = p[~on_ball].reset_index(drop=True)
+        print(f"  dropped {int(on_ball.sum())} ball-sized person boxes on a ball detection (issue #109)")
         n_before = len(p)
         p = suppress_duplicates(p, a.dup_iou)
         print(f"[{a.match_id}] dropped {n_before - len(p)} duplicate person boxes "
