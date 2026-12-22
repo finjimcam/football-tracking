@@ -1387,7 +1387,19 @@ def consolidate_runs(p, tl, fps, L, W, seam_f=2, seam_m=1.0, ctx_s=120.0, rounds
         changed = new_ident != row_ident
     if not changed.any():
         return p, tl, 0
-    # every tracklet with a row that changed hands: split into runs of one owner, each a new tracklet
+    p, tl = _split_by_owner(p, tl, new_ident, row_ident, fps, L, W,
+                            lambda o, tk: "consolidated" if o >= 0 else "", "consolidated")
+    return p, tl, total
+
+
+def _split_by_owner(p, tl, new_ident, row_ident, fps, L, W, link_of, ended):
+    """Every tracklet with a row whose identity changed (new_ident != row_ident,
+    one value per row of p) is split into runs of one owner, each a new
+    tracklet, re-summarised. link_of(owner, old tracklet) gives each new
+    piece's link; `ended` fills its ended column. Returns (p, tl)."""
+    team_of = dict(zip(tl["identity"], tl["team"]))
+    tk_all, fr_all = p["tracklet"].to_numpy(), p["frame"].to_numpy()
+    changed = new_ident != row_ident
     nxt = int(max(p["tracklet"].max(), tl["tracklet"].max())) + 1
     trk = tk_all.copy()
     hit = np.isin(tk_all, np.unique(tk_all[changed]))
@@ -1397,6 +1409,7 @@ def consolidate_runs(p, tl, fps, L, W, seam_f=2, seam_m=1.0, ctx_s=120.0, rounds
     seg_id = np.cumsum(seg) - 1 + nxt
     trk[rows] = seg_id
     owner = dict(zip(seg_id, new_ident[rows]))
+    old_tk = dict(zip(seg_id, tk_all[rows]))
     p = p.assign(tracklet=trk)
     touched = set(np.unique(tk_all[rows]).tolist())
     keep = tl[~tl["tracklet"].isin(touched)]
@@ -1406,11 +1419,56 @@ def consolidate_runs(p, tl, fps, L, W, seam_f=2, seam_m=1.0, ctx_s=120.0, rounds
             fresh[col] = np.nan if tl[col].dtype.kind == "f" else ("" if tl[col].dtype == object else -1)
     fresh["identity"] = [int(owner[t]) for t in fresh["tracklet"]]
     fresh["team"] = [team_of.get(int(owner[t]), "") if owner[t] >= 0 else "" for t in fresh["tracklet"]]
-    fresh["link"] = ["consolidated" if owner[t] >= 0 else "" for t in fresh["tracklet"]]
+    fresh["link"] = [link_of(int(owner[t]), int(old_tk[t])) for t in fresh["tracklet"]]
     if "ended" in tl.columns:
-        fresh["ended"] = "consolidated"
-    tl = pd.concat([keep, fresh[tl.columns]], ignore_index=True)
-    return p, tl, total
+        fresh["ended"] = ended
+    return p, pd.concat([keep, fresh[tl.columns]], ignore_index=True)
+
+
+def unname_static_objects(p, tl, fps, L, W, ratio=0.5, square=0.6, min_s=0.6, still_m=0.3):
+    """Issue #109: a player's track carried on onto a still object on the
+    pitch. Man City f64029-64067: during an injury stoppage a physio's bag
+    (an 11 x 11 px box, players there ~33 px tall, kit read gk_a) was the end
+    of Dias's piece, then of Silva's, and showed in the video as them.
+
+    Rows of a named outfield player are unnamed when the box is ball-sized
+    (both sides under `ratio` x the frame's median person height, near
+    square: w/h >= `square`), its kit doesn't read as his team's, and it
+    stays within `still_m` metres for at least `min_s` seconds. Kneeling,
+    sitting and fallen players are kept: most read as their kit, and those
+    that don't move. Checked on Man City and Korea: it catches the bag
+    (2 stretches, 47 rows) and nothing else. Returns (p, tl, rows unnamed)."""
+    ident_of = dict(zip(tl["tracklet"], tl["identity"]))
+    team_of = dict(zip(tl["identity"], tl["team"]))
+    tk = p["tracklet"].to_numpy()
+    row_ident = pd.Series(tk).map(ident_of).fillna(-1).astype(int).to_numpy()
+    h = (p["y2"] - p["y1"]).to_numpy(dtype=float)
+    w = (p["x2"] - p["x1"]).to_numpy(dtype=float)
+    med = pd.Series(h).groupby(p["frame"].to_numpy()).transform("median").to_numpy()
+    own_kit = pd.Series(row_ident).map(team_of).astype(str).to_numpy()
+    cand = ((row_ident >= 0) & ~np.isin(row_ident, [1, 101]) & (np.maximum(w, h) < ratio * med)
+            & (w >= square * np.maximum(h, 1e-9)) & (p["kit"].astype(str).to_numpy() != own_kit))
+    if not cand.any():
+        return p, tl, 0
+    idx = np.flatnonzero(cand)
+    fr = p["frame"].to_numpy()
+    idx = idx[np.lexsort((fr[idx], tk[idx]))]
+    brk = np.r_[True, (np.diff(tk[idx]) != 0) | (np.diff(fr[idx]) > 5)]
+    run = np.cumsum(brk)
+    x, y = p["pitch_x"].to_numpy()[idx], p["pitch_y"].to_numpy()[idx]
+    g = pd.DataFrame({"run": run, "f": fr[idx], "x": x, "y": y}).groupby("run")
+    span = g["f"].agg(lambda v: v.max() - v.min())
+    move = np.hypot(g["x"].agg(np.ptp), g["y"].agg(np.ptp))
+    still = span.index[(span >= min_s * fps) & (move < still_m)]
+    hit = idx[np.isin(run, still)]
+    if not len(hit):
+        return p, tl, 0
+    new_ident = row_ident.copy()
+    new_ident[hit] = -1
+    link = dict(zip(tl["tracklet"], tl["link"]))
+    p, tl = _split_by_owner(p, tl, new_ident, row_ident, fps, L, W,
+                            lambda o, t: link.get(t, "") if o >= 0 else "", "still_object")
+    return p, tl, len(hit)
 
 
 # --------------------------------------------------------------------------
@@ -1503,6 +1561,9 @@ def main():
                         help="Metres added for a kit mismatch (pass 1, rule-based kits)")
     parser.add_argument("--kit-penalty-2", type=float, default=2.5,
                         help="Kit mismatch cost in pass 2, once kits come from the learned colour model")
+    parser.add_argument("--unname-objects", action=argparse.BooleanOptionalAction, default=True,
+                        help="Take a still, ball-sized box in the wrong kit off the outfield player whose track "
+                             "ran onto it (a bag or the ball during a stoppage; issue #109)")
     parser.add_argument("--dup-iou", type=float, default=0.6,
                         help="Same-frame person boxes overlapping more than this are one player (keep the "
                              "most confident). Raise together with detect_frames.py --iou, or the hidden "
@@ -1956,6 +2017,10 @@ def main():
         p, tl, n_cr = consolidate_runs(p, tl, fps, L, W, seam_f=a.seam_f, seam_m=a.seam_m,
                                        pitch_margin_m=a.partial_pitch_margin_m)
         print(f"  {n_cr} seamless run(s) of pieces given whole to one player (issue #101)")
+    if a.unname_objects:
+        p, tl, n_so = unname_static_objects(p, tl, fps, L, W)
+        if n_so:
+            print(f"  {n_so} row(s) of a still ball-sized object taken off players (issue #109)")
 
     # 4b. names (role-inferred), then the analyst's manual anchors (issue #16)
     prov = p.assign(track_id=p["tracklet"].map(dict(zip(tl["tracklet"], tl["identity"]))).fillna(-1).astype(int))
