@@ -26,8 +26,10 @@ well under 1 GB of RAM.
 What is NOT ground truth: anchor_consistency checks the analyst's identity
 anchors against the tracks, but the anchors CONSTRAIN the linker, so it is a
 consistency check, not a held-out score. Opta comparisons are full-match team
-stats vs our window. Real held-out scores (detection P/R, IDF1, HOTA, pitch
-position error, pose PCK) need ground-truth labels (#78).
+stats vs our window. The `ground_truth` section is the real score: detection
+P/R, IDF1, HOTA, names and ball against config/<id>_ground_truth.json
+(tools/ground_truth.py, #78), once frames are labelled. Pitch position error
+and pose PCK have no labels yet.
 
 Usage:
     python tools/benchmark.py score --match-id <id> --label baseline
@@ -747,6 +749,29 @@ def interpolation(T, fps, gap_lengths_s=(1, 3, 5), n_per=150, seed=0):
     return out
 
 
+def ground_truth(inp, players=None):
+    """Scores against the hand-checked labels (issue #78, tools/ground_truth.py). What has no labels
+    yet stays a stub saying so."""
+    out = {k: dict(GT_STUB) for k in ("detection_pr", "idf1", "hota", "names", "ball", "pitch_position_error",
+                                      "pose_pck")}
+    if not inp.cfg("ground_truth.json").exists():
+        return out
+    from ground_truth import score as gt_score
+    r = gt_score(inp.match_id, inp.mdir.parent, inp.config_dir, tracks=players)
+    if r is None:
+        return out
+    t = r["tracking"]
+    out["labels"] = {k: r[k] for k in ("split", "frames_done", "frames_total", "clips", "boxes",
+                                       "boxes_corrected_by_hand")}
+    out["detection_pr"] = r["detection"]
+    out["idf1"] = {k: t[k] for k in ("idf1", "idp", "idr")}
+    out["hota"] = {k: t[k] for k in ("hota", "deta", "assa")}
+    out["names"] = r["names"]
+    if r["ball"]:
+        out["ball"] = r["ball"]
+    return out
+
+
 def runs_for(out_dir, match_id, label):
     path = Path(out_dir) / match_id / "runs.jsonl"
     recs = []
@@ -819,8 +844,7 @@ def score(match_id, tmp_dir, config_dir, label, out_dir, holdout_n=150):
         "jitter": need_tracks(jitter, T, S),
         "interpolation": need_tracks(interpolation, T, inp.fps, (1, 3, 5), holdout_n),
         "slices": need_tracks(slices, T, S, H),
-        "ground_truth": {k: dict(GT_STUB) for k in ("detection_pr", "idf1", "hota", "pitch_position_error",
-                                                     "pose_pck")},
+        "ground_truth": _section(ground_truth, inp, None if T is None else T.players),
         "runs": runs_for(out_dir, match_id, label),
     }
     out["score_runtime_s"] = round(time.time() - t0, 2)
@@ -830,7 +854,7 @@ def score(match_id, tmp_dir, config_dir, label, out_dir, holdout_n=150):
 # --------------------------------------------------------------------------
 # Summary / compare
 # --------------------------------------------------------------------------
-def flatten(d, prefix="", skip=("provenance", "records", "per_player", "definition", "note", "ground_truth")):
+def flatten(d, prefix="", skip=("provenance", "records", "per_player", "definition", "note")):
     """{dotted.key: number} for every numeric leaf (bools and lists skipped)."""
     out = {}
     if not isinstance(d, dict):
@@ -856,8 +880,9 @@ DIRECTIONS = (
     (r"(abs_error|_error|_m$|unknown|fragile|implausible|unidentified|no_box_iou|wrong_player|unknown_player|"
      r"linking_gap_share|\.linking_gap$|\.no_box(_share)?$|free_boxes|"
      r"steps_over|accel|speed_p95|speed_p99|unmatched|wall_s|peak_rss|peak_gpu|failed_runs|fallback|"
-     r"duel_gaps|gaps\.count)", -1),
+     r"duel_gaps|gaps\.count|names\.(wrong|unnamed)$|wrong_place|invented_when_hidden)", -1),
     (r"(detected_share|share_by_status\.detected|\.detected$|link_stability|hit_rate|hits|recall|found|team_ok|"
+     r"\.(ap50|precision|idf1|idp|idr|hota|deta|assa)$|names\.right|"
      r"rate$|separability|identified_detection_fraction|located_share)", 1),
 )
 
@@ -871,7 +896,7 @@ def direction(key):
 
 def compare(a, b, show_all=False):
     """Rows (metric, A, B, delta, better) over the union of numeric metrics."""
-    skip = ("provenance", "records", "definition", "note", "ground_truth") + (() if show_all else ("per_player",))
+    skip = ("provenance", "records", "definition", "note") + (() if show_all else ("per_player",))
     fa, fb = flatten(a, skip=skip), flatten(b, skip=skip)
     rows = []
     for k in list(fa) + [k for k in fb if k not in fa]:
@@ -936,6 +961,12 @@ def summary_lines(res):
         ("jitter: speed p95 (m/s)", g("jitter", "speed_p95")),
         ("jitter: steps > 10 m/s share", g("jitter", "steps_over_10mps_share")),
         ("interp: 3 s rts median error (m)", g("interpolation", "per_gap_s", "3", "rts_median_m")),
+        ("labels: frames done", g("ground_truth", "labels", "frames_done")),
+        ("labels: detection recall / precision", None if g("ground_truth", "detection_pr", "recall") is None else
+         f"{_fmt(g('ground_truth', 'detection_pr', 'recall'))} / {_fmt(g('ground_truth', 'detection_pr', 'precision'))}"),
+        ("labels: HOTA", g("ground_truth", "hota", "hota")),
+        ("labels: right name", g("ground_truth", "names", "right")),
+        ("labels: ball found", g("ground_truth", "ball", "found")),
         ("runs: wall s total", g("runs", "summary", "wall_s_total")),
     ]
     lines = [f"{k:<36} {_fmt(v)}" for k, v in rows]

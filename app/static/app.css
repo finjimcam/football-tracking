@@ -521,3 +521,12 @@ button.job-row { font: inherit; cursor: pointer; }
 .linkish { background: none; border: 0; padding: 0; color: var(--accent, #FFD84D); text-decoration: underline; cursor: pointer; font: inherit; }
 .trk-scope { display: inline-flex; gap: 2px; flex-wrap: wrap; }
 .trk-scope .trk-toggle[aria-pressed="true"] { background: var(--accent, #FFD84D); color: #0E1013; }
+
+/* Label page (issue #78) */
+.gt-zoom { position: absolute; inset: 0; transform-origin: 50% 50%; }
+.gt-svg { touch-action: none; }
+.gt-label { font-family: var(--mono); font-weight: 600; paint-order: stroke; stroke: #0B0D10; stroke-width: 3px; pointer-events: none; }
+.gt-dots { display: inline-flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.gt-dot { width: 20px; height: 24px; padding: 0; border-radius: 4px; border: 1px solid var(--line); background: var(--raised); cursor: pointer; }
+.gt-dot.done { background: var(--ok); }
+.gt-dot.here { outline: 2px solid var(--accent); }

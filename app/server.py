@@ -13,6 +13,10 @@
     POST /api/matches/{match_id}/calibration/{clip}/names   name players: {items: [{frame, box, team, number}]}
     DELETE /api/matches/{match_id}/calibration/{clip}/names/{id}
     POST /api/matches/{match_id}/calibration-run        re-run identities and every stage after it, chained
+    GET  /api/matches/{match_id}/truth                  Label page: clips and progress (issue #78)
+    GET  /api/matches/{match_id}/truth/{clip}           a clip's labelled frames
+    PUT  /api/matches/{match_id}/truth/{clip}/{frame}   save one frame's boxes + ball; done: true counts it
+    POST /api/matches/{match_id}/truth/{clip}/who       name one track in every frame of the clip not done yet
     PUT  /api/matches/{match_id}/lines/{start}/export   keep/drop + trim one phase clip
     PUT  /api/matches/{match_id}/lines/export           keep/drop every phase
     POST /api/matches/{match_id}/lines/identify         anchor "this box is No. N" (issue #16)
@@ -64,6 +68,7 @@ from app.lines import FrameSource, LinesCache, LinesError
 from app.players import PlayersCache, PlayersError
 from app import library as libapi
 from app.tracking import TrackingCache, TrackingError
+from app.truth import Truth, TruthError
 from app.calibration import RUN_CHAIN, CalibrationCache, CalibrationError
 
 STATIC = Path(__file__).parent / "static"
@@ -124,6 +129,19 @@ class ClipsExportMany(BaseModel):
 
 class TrackEdit(BaseModel):
     edit: dict
+
+
+class TruthFrame(BaseModel):
+    boxes: list
+    ball: dict | None = None
+    done: bool = False
+
+
+class TruthWho(BaseModel):
+    src: str
+    cls: str
+    team: str | None = None
+    number: int | None = None
 
 
 class CalibName(BaseModel):
@@ -483,6 +501,34 @@ def create_app(root, runner=None, busy_check=None, warm=False):
         first = steps[0]
         return runner.submit(first["obj"], first["args"], match_id=match_id, force=req.force,
                              then=[{"stage": s["stage"], "args": s["args"]} for s in steps[1:]])
+
+    # ---- ground-truth labels (issue #78) ----
+    truth = Truth(root)
+
+    def _truth_call(match_id, fn, *a):
+        _match_or_404(match_id)
+        try:
+            return fn(match_id, *a)
+        except KeyError as e:
+            raise HTTPException(404, str(e.args[0])) from None
+        except TruthError as e:
+            raise HTTPException(400, str(e)) from None
+
+    @app.get("/api/matches/{match_id}/truth")
+    def truth_summary(match_id: str):
+        return _truth_call(match_id, truth.summary)
+
+    @app.get("/api/matches/{match_id}/truth/{clip}")
+    def truth_clip(match_id: str, clip: str):
+        return _truth_call(match_id, truth.clip, clip)
+
+    @app.put("/api/matches/{match_id}/truth/{clip}/{frame}")
+    def truth_save(match_id: str, clip: str, frame: int, req: TruthFrame):
+        return _truth_call(match_id, truth.save, clip, frame, req.boxes, req.ball, req.done)
+
+    @app.post("/api/matches/{match_id}/truth/{clip}/who")
+    def truth_who(match_id: str, clip: str, req: TruthWho):
+        return _truth_call(match_id, truth.who, clip, req.src, req.cls, req.team, req.number)
 
     @app.get("/api/matches/{match_id}/frame/{frame}.jpg")
     def frame_jpg(match_id: str, frame: int, w: int | None = None):

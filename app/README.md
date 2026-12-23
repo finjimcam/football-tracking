@@ -149,6 +149,17 @@ job history.
   straight away. Possession, positions, physical and the tracking render
   show as *stale* until you re-run them. Keys: k play, ,/. ±1 frame,
   a/d ±2 s, n/p next/previous problem, b draw, Esc cancel.
+- **Label** (`#/truth/<id>`, the *Label* button in Edit → Tracking, issue #78):
+  hand-check a few short clips so detection, tracking, names and the ball can
+  be scored against the truth. Pick the clips first with
+  `python tools/ground_truth.py sample --match-id <id>`: 4 s each, a frame
+  every 0.4 s, covering small and large players, a crowd, a fast camera and
+  ordinary play. The boxes start as a draft from the tracker: fix the wrong
+  ones, name the yellow ones, draw the missed ones, mark the ball. Naming a
+  box names that track in the clip's other open frames too. *Frame done*
+  counts the frame; drafts never count. Labels save to
+  `config/<id>_ground_truth.json` and are scored by
+  `python tools/ground_truth.py score` and `benchmark.py score`.
 - **Players** (issue #16, also *Players* on a broadcast match's page): every
   player's whole-match path, heatmap and running stats, computed from
   `tracks.parquet` by `tools/player_paths.py` (`app/players.py` wraps it).

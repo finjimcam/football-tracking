@@ -386,7 +386,8 @@ export async function viewTracking(view, parts, params, ui) {
         btn(`Lock names on this frame (l)`, 'Every name on this frame is right: pin them all', () => addEdit({ kind: 'lock', frame: st.cur }, `Locked the names at ${clockOf(st.cur)}`)),
         h('span', { class: 'muted', style: 'font-size:12px' }, here ? `${here} pinned here` : ''),
         h('div', { class: 'spacer' }),
-        h('a', { class: 'btn small', href: '#/calibrate/' + mid, title: 'Name players in 3 × 5 s clips per half' }, 'Calibration clips')),
+        h('a', { class: 'btn small', href: '#/calibrate/' + mid, title: 'Name players in 3 × 5 s clips per half' }, 'Calibration clips'),
+        h('a', { class: 'btn small', href: '#/truth/' + mid, title: 'Hand-check short clips so tracking can be scored' }, 'Label')),
       jobs.length > 0 ? h('div', { style: 'display:flex;flex-direction:column;gap:3px;font-size:12px' }, jobs.map((j) =>
         h('div', { style: 'display:flex;justify-content:space-between;gap:8px' }, h('span', {}, j.title),
           h('span', { class: 'pill ' + (j.status === 'done' ? 'done' : j.status === 'failed' ? 'failed' : 'stale') },
