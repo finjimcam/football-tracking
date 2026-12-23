@@ -585,7 +585,8 @@ committed; see `benchmarks/README.md`).
   share), `ball`, `jitter` (frame-to-frame speed / acceleration of detected
   identified rows), `interpolation` (hold-out fill error, 1/3/5 s, fixed seed),
   `slices` (jitter and link rates by box height and crowding), `ground_truth`
-  (stubs until labels exist, #78) and `runs`. A section whose inputs are
+  (detection P/R, IDF1, HOTA, names and ball against the hand-checked frames
+  of `tools/ground_truth.py`, #78; stubs until some are labelled) and `runs`. A section whose inputs are
   missing says `{"status": "unavailable", "reason": ...}`.
 - `linking_gap` (issue #101): outfield players only (role != GK), sampled
   once a second. `detected_share` is how often each outfielder has a detected,
