@@ -176,8 +176,10 @@ detector change (#81).
 - No runtime or VRAM recording.
 - Ground truth: the labelling page, clip picker and scores (detection P/R,
   IDF1/HOTA, names, ball) exist (`tools/ground_truth.py`, #78), but no frame is
-  labelled yet. Still missing: pitch-position error, pose PCK, and a held-out
-  match. Until then the only hand-made identity truth is the sparse identity
+  labelled yet. Joint labels and pose PCK exist too (`tools/pose_truth.py`: 40
+  players per match, 12 joints, no drafted skeleton), also unlabelled. Compare
+  pose models with `pose_truth.py score --backend a --backend b`. Still missing:
+  pitch-position error and a held-out match. Until then the only hand-made identity truth is the sparse identity
   anchors (~62 for Man City) and the calibration-clip names.
 - No tests for `verify_tracking.main` or `compare_reference_stats.py`.
 

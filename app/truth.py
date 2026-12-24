@@ -1,6 +1,7 @@
 """Label page back end (issue #78): hand-checked boxes, names and ball on the
 clips tools/ground_truth.py picked. The labels are config/<id>_ground_truth.json;
 validation and the file format live in the tool, so the CLI and the page agree.
+Pose crops (tools/pose_truth.py) sit in the same file and get their joints here too.
 """
 import sys
 from pathlib import Path
@@ -12,6 +13,7 @@ if str(TOOLS) not in sys.path:
 from _common import match_config  # noqa: E402
 from ground_truth import (  # noqa: E402
     LOCK, TEAMS, TruthError, clean_ball, clean_boxes, load_truth, pid, save_truth)
+from pose_truth import JOINTS, clean_joints  # noqa: E402
 
 from app.lines import team_lineup  # noqa: E402
 
@@ -47,6 +49,7 @@ class Truth:
         colors = cfg.get("colors") or {}
         return {"match_id": match_id, "split": gt.get("split", "tune"), "width": gt["width"], "height": gt["height"],
                 "fps": gt["fps"], "clips": [self._progress(gt, c) for c in gt["clips"]],
+                "pose": {"done": sum(c["state"] != "open" for c in gt.get("pose") or []), "total": len(gt.get("pose") or [])},
                 "lineups": {t: {"name": cfg.get(f"{t}_name") or t, "color": colors.get(t),
                                 "players": team_lineup(self.config_dir, match_id, t)} for t in TEAMS}}
 
@@ -91,3 +94,19 @@ class Truth:
                 n += 1
             save_truth(gt, self.config_dir)
             return {"named": n, **self.clip(match_id, clip_id)}
+
+    def poses(self, match_id):
+        gt = self._load(match_id)
+        if not gt.get("pose"):
+            raise KeyError(f"No players picked yet. Run: python tools/pose_truth.py sample --match-id {match_id}")
+        return {"width": gt["width"], "height": gt["height"], "fps": gt["fps"], "joints": JOINTS, "crops": gt["pose"]}
+
+    def save_pose(self, match_id, crop_id, joints, state):
+        with LOCK:
+            gt = self._load(match_id)
+            c = next((c for c in gt.get("pose") or [] if c["id"] == crop_id), None)
+            if c is None:
+                raise KeyError(f"No player {crop_id}")
+            c.update(joints=clean_joints(joints, gt["width"], gt["height"], state), state=state)
+            save_truth(gt, self.config_dir)
+            return c
