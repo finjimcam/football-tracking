@@ -178,8 +178,10 @@ detector change (#81).
   IDF1/HOTA, names, ball) exist (`tools/ground_truth.py`, #78), but no frame is
   labelled yet. Joint labels and pose PCK exist too (`tools/pose_truth.py`: 40
   players per match, 12 joints, no drafted skeleton), also unlabelled. Compare
-  pose models with `pose_truth.py score --backend a --backend b`. Still missing:
-  pitch-position error and a held-out match. Until then the only hand-made identity truth is the sparse identity
+  pose models with `pose_truth.py score --backend a --backend b`. Pitch
+  position error compares hand-clicked pitch markings with their true positions
+  (`tools/pitch_truth.py`: 12 frames per match), unlabelled too. Still missing:
+  a held-out match. Until then the only hand-made identity truth is the sparse identity
   anchors (~62 for Man City) and the calibration-clip names.
 - No tests for `verify_tracking.main` or `compare_reference_stats.py`.
 

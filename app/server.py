@@ -19,6 +19,8 @@
     POST /api/matches/{match_id}/truth/{clip}/who       name one track in every frame of the clip not done yet
     GET  /api/matches/{match_id}/truth-pose             players picked for joint labels (tools/pose_truth.py)
     PUT  /api/matches/{match_id}/truth-pose/{crop}      save one player's joints; state open | done | skipped
+    GET  /api/matches/{match_id}/truth-pitch            frames picked for pitch markings (tools/pitch_truth.py)
+    PUT  /api/matches/{match_id}/truth-pitch/{frame}    save one frame's markings; state open | done | skipped
     PUT  /api/matches/{match_id}/lines/{start}/export   keep/drop + trim one phase clip
     PUT  /api/matches/{match_id}/lines/export           keep/drop every phase
     POST /api/matches/{match_id}/lines/identify         anchor "this box is No. N" (issue #16)
@@ -141,6 +143,11 @@ class TruthFrame(BaseModel):
 
 class TruthPose(BaseModel):
     joints: dict
+    state: str = "open"
+
+
+class TruthPitch(BaseModel):
+    points: dict
     state: str = "open"
 
 
@@ -544,6 +551,14 @@ def create_app(root, runner=None, busy_check=None, warm=False):
     @app.put("/api/matches/{match_id}/truth-pose/{crop}")
     def truth_pose_save(match_id: str, crop: str, req: TruthPose):
         return _truth_call(match_id, truth.save_pose, crop, req.joints, req.state)
+
+    @app.get("/api/matches/{match_id}/truth-pitch")
+    def truth_pitch(match_id: str):
+        return _truth_call(match_id, truth.pitch)
+
+    @app.put("/api/matches/{match_id}/truth-pitch/{frame_id}")
+    def truth_pitch_save(match_id: str, frame_id: str, req: TruthPitch):
+        return _truth_call(match_id, truth.save_pitch, frame_id, req.points, req.state)
 
     @app.get("/api/matches/{match_id}/frame/{frame}.jpg")
     def frame_jpg(match_id: str, frame: int, w: int | None = None):

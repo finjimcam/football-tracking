@@ -56,8 +56,9 @@ export async function viewTruth(view, parts, params, ui) {
     h('div', { class: 'col-side' },
       h('section', { class: 'panel' }, h('div', { class: 'panel-head' }, h('h2', {}, 'Clips'),
         h('span', { class: 'muted', style: 'font-size:12px' }, sum.split === 'heldout' ? 'Held-out match' : 'A frame every 0.4 s')), clipList,
-        sum.pose.total > 0 ? h('a', { class: 'job-row cal-clip', href: `#/truth/${mid}?pose=` }, h('span', { style: 'font-weight:600' }, 'Body joints'),
-          h('span', { class: 'pill ' + (sum.pose.done === sum.pose.total ? 'done' : sum.pose.done ? 'stale' : 'todo') }, `${sum.pose.done}/${sum.pose.total}`)) : null),
+        ...[['pose', 'Body joints'], ['pitch', 'Pitch markings']].filter(([k]) => sum[k].total > 0).map(([k, name]) =>
+          h('a', { class: 'job-row cal-clip', href: `#/truth/${mid}?${k}=` }, h('span', { style: 'font-weight:600' }, name),
+            h('span', { class: 'pill ' + (sum[k].done === sum[k].total ? 'done' : sum[k].done ? 'stale' : 'todo') }, `${sum[k].done}/${sum[k].total}`)))),
       h('section', { class: 'panel', style: 'padding:10px 14px;font-size:12px;line-height:1.5' },
         'The boxes are a draft from the tracker. Fix what\'s wrong, name the yellow ones, and look for players with no box: those are the easiest to miss. Naming a box names that track in the rest of the clip too.'),
       h('details', { class: 'panel', style: 'padding:10px 14px', open: true }, h('summary', {}, 'Keys'),

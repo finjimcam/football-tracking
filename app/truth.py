@@ -1,8 +1,10 @@
 """Label page back end (issue #78): hand-checked boxes, names and ball on the
 clips tools/ground_truth.py picked. The labels are config/<id>_ground_truth.json;
 validation and the file format live in the tool, so the CLI and the page agree.
-Pose crops (tools/pose_truth.py) sit in the same file and get their joints here too.
+Pose crops (tools/pose_truth.py) and pitch markings (tools/pitch_truth.py) sit in the
+same file and are saved here too.
 """
+import json
 import sys
 from pathlib import Path
 
@@ -10,9 +12,11 @@ TOOLS = Path(__file__).resolve().parent.parent / "tools"
 if str(TOOLS) not in sys.path:
     sys.path.insert(0, str(TOOLS))
 
-from _common import match_config  # noqa: E402
+from _common import match_config, pitch_dims  # noqa: E402
+from _pitch import pitch_polylines  # noqa: E402
 from ground_truth import (  # noqa: E402
     LOCK, TEAMS, TruthError, clean_ball, clean_boxes, load_truth, pid, save_truth)
+from pitch_truth import clean_points, markings  # noqa: E402
 from pose_truth import JOINTS, clean_joints  # noqa: E402
 
 from app.lines import team_lineup  # noqa: E402
@@ -49,7 +53,8 @@ class Truth:
         colors = cfg.get("colors") or {}
         return {"match_id": match_id, "split": gt.get("split", "tune"), "width": gt["width"], "height": gt["height"],
                 "fps": gt["fps"], "clips": [self._progress(gt, c) for c in gt["clips"]],
-                "pose": {"done": sum(c["state"] != "open" for c in gt.get("pose") or []), "total": len(gt.get("pose") or [])},
+                **{k: {"done": sum(c["state"] != "open" for c in gt.get(k) or []), "total": len(gt.get(k) or [])}
+                   for k in ("pose", "pitch")},
                 "lineups": {t: {"name": cfg.get(f"{t}_name") or t, "color": colors.get(t),
                                 "players": team_lineup(self.config_dir, match_id, t)} for t in TEAMS}}
 
@@ -108,5 +113,25 @@ class Truth:
             if c is None:
                 raise KeyError(f"No player {crop_id}")
             c.update(joints=clean_joints(joints, gt["width"], gt["height"], state), state=state)
+            save_truth(gt, self.config_dir)
+            return c
+
+    def pitch(self, match_id):
+        gt = self._load(match_id)
+        if not gt.get("pitch"):
+            raise KeyError(f"No frames picked yet. Run: python tools/pitch_truth.py sample --match-id {match_id}")
+        p = self.config_dir / f"{match_id}_calibration.json"
+        L, W = pitch_dims(json.loads(p.read_text(encoding="utf-8")) if p.exists() else None)
+        return {"width": gt["width"], "height": gt["height"], "length_m": L, "width_m": W, "frames": gt["pitch"],
+                "markings": {k: {"words": w, "xy": xy} for k, (w, xy) in markings(L, W).items()},
+                "lines": [v.round(2).tolist() for v in pitch_polylines(L, W).values()]}
+
+    def save_pitch(self, match_id, frame_id, points, state):
+        with LOCK:
+            gt = self._load(match_id)
+            c = next((c for c in gt.get("pitch") or [] if c["id"] == frame_id), None)
+            if c is None:
+                raise KeyError(f"No frame {frame_id}")
+            c.update(points=clean_points(points, c["ask"], gt["width"], gt["height"], state), state=state)
             save_truth(gt, self.config_dir)
             return c

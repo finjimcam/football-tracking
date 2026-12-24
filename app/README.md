@@ -166,6 +166,12 @@ job history.
   One player fills the stage and the page asks for each joint in turn: click it,
   or h for "can't tell". There is no drafted skeleton, so the labels aren't
   pulled towards a model. Score with `python tools/pose_truth.py score`.
+- **Pitch markings** (`#/truth/<id>?pitch=`, same list, issue #78): painted
+  corners and spots clicked on 12 frames spread over the match, to measure how
+  many metres off the calibration is. The page names a marking and shows it on a
+  small pitch map: click once to zoom in, once more exactly. Pick the frames with
+  `python tools/pitch_truth.py sample --match-id <id>`, score with
+  `python tools/pitch_truth.py score`.
 - **Players** (issue #16, also *Players* on a broadcast match's page): every
   player's whole-match path, heatmap and running stats, computed from
   `tracks.parquet` by `tools/player_paths.py` (`app/players.py` wraps it).
