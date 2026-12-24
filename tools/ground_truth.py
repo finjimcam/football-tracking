@@ -610,7 +610,10 @@ def main(argv=None):
             n = sum(r["done"] for r in gt["frames"].values()) if gt else 0
             if n and not a.force:
                 raise SystemExit(f"{n} frames are already labelled; --force throws them away")
+            pose = (gt or {}).get("pose")
             gt = sample(a.match_id, a.tmp_dir, a.config_dir, a.clip_s, a.every_s, a.typical, a.split)
+            if pose:  # joints (tools/pose_truth.py) carry their own frame and box: new clips don't touch them
+                gt["pose"] = pose
             save_truth(gt, a.config_dir)
         elif gt is None:
             raise SystemExit(f"no labels yet: python tools/ground_truth.py sample --match-id {a.match_id}")

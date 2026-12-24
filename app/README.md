@@ -160,6 +160,12 @@ job history.
   counts the frame; drafts never count. Labels save to
   `config/<id>_ground_truth.json` and are scored by
   `python tools/ground_truth.py score` and `benchmark.py score`.
+- **Body joints** (`#/truth/<id>?pose=`, from the Label page's clip list,
+  issue #78): twelve joints on about 40 single players per match, to score pose
+  estimation. Pick them with `python tools/pose_truth.py sample --match-id <id>`.
+  One player fills the stage and the page asks for each joint in turn: click it,
+  or h for "can't tell". There is no drafted skeleton, so the labels aren't
+  pulled towards a model. Score with `python tools/pose_truth.py score`.
 - **Players** (issue #16, also *Players* on a broadcast match's page): every
   player's whole-match path, heatmap and running stats, computed from
   `tracks.parquet` by `tools/player_paths.py` (`app/players.py` wraps it).

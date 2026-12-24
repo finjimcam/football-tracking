@@ -4,6 +4,7 @@ import { viewPlayers } from './players.js';
 import { viewLibrary, matchDetails } from './library.js';
 import { viewCalibrate } from './calibrate.js';
 import { viewTruth } from './truth.js';
+import { viewTruthPose } from './truth_pose.js';
 import { viewCode } from './code.js';
 const WORKFLOW = 'https://github.com/finjimcam/football-tracking/blob/master/workflows/';
 // Jobs has no tab: the activity chip in the top bar opens #/jobs, and each match
@@ -548,7 +549,7 @@ async function route() {
     });
   }
   else if (parts[0] === 'truth') {
-    await viewTruth(view, parts, params, { h, api, toast, renderTabs, setCrumb, onLeave: (fn) => leaveHooks.push(fn) });
+    await (params.has('pose') ? viewTruthPose : viewTruth)(view, parts, params, { h, api, toast, renderTabs, setCrumb, onLeave: (fn) => leaveHooks.push(fn) });
   }
   else if (parts[0] === 'code') {
     await viewCode(view, parts, params, {

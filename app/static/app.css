@@ -529,4 +529,9 @@ button.job-row { font: inherit; cursor: pointer; }
 .gt-dots { display: inline-flex; flex-wrap: wrap; gap: 4px; align-items: center; }
 .gt-dot { width: 20px; height: 24px; padding: 0; border-radius: 4px; border: 1px solid var(--line); background: var(--raised); cursor: pointer; }
 .gt-dot.done { background: var(--ok); }
+.gt-dot.skipped { background: var(--dim); }
+.gt-pose { width: 100%; max-height: 72vh; aspect-ratio: 1; background: #000; cursor: crosshair; touch-action: none; border-radius: 6px; }
+.gt-ask { font-size: 16px; }
+.gt-joints { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; padding: 10px 14px; }
+.gt-joints .btn { display: flex; justify-content: space-between; }
 .gt-dot.here { outline: 2px solid var(--accent); }

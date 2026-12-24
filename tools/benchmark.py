@@ -28,8 +28,8 @@ anchors against the tracks, but the anchors CONSTRAIN the linker, so it is a
 consistency check, not a held-out score. Opta comparisons are full-match team
 stats vs our window. The `ground_truth` section is the real score: detection
 P/R, IDF1, HOTA, names and ball against config/<id>_ground_truth.json
-(tools/ground_truth.py, #78), once frames are labelled. Pitch position error
-and pose PCK have no labels yet.
+(tools/ground_truth.py, #78), once frames are labelled, and pose PCK against
+the joints of tools/pose_truth.py. Pitch position error has no reference yet.
 
 Usage:
     python tools/benchmark.py score --match-id <id> --label baseline
@@ -757,6 +757,8 @@ def ground_truth(inp, players=None):
     if not inp.cfg("ground_truth.json").exists():
         return out
     from ground_truth import score as gt_score
+    from pose_truth import score_pipeline
+    out["pose_pck"] = score_pipeline(inp.match_id, inp.mdir.parent, inp.config_dir, tracks=players) or out["pose_pck"]
     r = gt_score(inp.match_id, inp.mdir.parent, inp.config_dir, tracks=players)
     if r is None:
         return out
@@ -877,12 +879,13 @@ DIRECTIONS = (
     (r"frames_by_status\.|counts\.|missing_by_gap_length|by_kind|reference_full_match_pct|pass_share\.|"
      r"possession\.ours\.|mean_pairwise_m|mean_role_spread_m", 0),
     (r"\.n$|\.k$", 0),
-    (r"(abs_error|_error|_m$|unknown|fragile|implausible|unidentified|no_box_iou|wrong_player|unknown_player|"
+    (r"pose_pck\.(crops|joints|labelled|confident_share)$", 0),
+    (r"(abs_error|_error|median_error_heights|_m$|unknown|fragile|implausible|unidentified|no_box_iou|wrong_player|unknown_player|"
      r"linking_gap_share|\.linking_gap$|\.no_box(_share)?$|free_boxes|"
      r"steps_over|accel|speed_p95|speed_p99|unmatched|wall_s|peak_rss|peak_gpu|failed_runs|fallback|"
      r"duel_gaps|gaps\.count|names\.(wrong|unnamed)$|wrong_place|invented_when_hidden)", -1),
     (r"(detected_share|share_by_status\.detected|\.detected$|link_stability|hit_rate|hits|recall|found|team_ok|"
-     r"\.(ap50|precision|idf1|idp|idr|hota|deta|assa)$|names\.right|"
+     r"\.(ap50|precision|idf1|idp|idr|hota|deta|assa)$|names\.right|pck\d+|sides_free|"
      r"rate$|separability|identified_detection_fraction|located_share)", 1),
 )
 
@@ -967,6 +970,7 @@ def summary_lines(res):
         ("labels: HOTA", g("ground_truth", "hota", "hota")),
         ("labels: right name", g("ground_truth", "names", "right")),
         ("labels: ball found", g("ground_truth", "ball", "found")),
+        ("labels: pose PCK@0.1", g("ground_truth", "pose_pck", "pck10")),
         ("runs: wall s total", g("runs", "summary", "wall_s_total")),
     ]
     lines = [f"{k:<36} {_fmt(v)}" for k, v in rows]
