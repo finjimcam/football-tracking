@@ -741,6 +741,19 @@ Local only (`.gitignore`: footage and anything cut from it):
   Kit-aware duplicate suppression (keep overlapping opposite kits) rescued
   < 0.01 boxes per frame: the hidden player's box reads the front player's
   shirt. Treat the duel case downstream (gap filling), not in the detector.
+- **Trying another detector (issue #81)**: `tools/compare_detectors.py run
+  --match-id <id> --out <scratch dir> --models yolo26n.pt@1280
+  yolo26s.pt@1280 ...` puts each model over the ground-truth clips (a few
+  minutes of GPU, so check `media-busy`), and `score` compares them: against
+  the labels once some frames are done, until then against the people two
+  strong models (`--panel`, run them too) both find, which is agreement and
+  not accuracy. yolo26s at 1280 finds more people and takes twice as long per
+  frame, but through the linker it lost held-out names (docs/roadmap.md §7),
+  so yolo26n stays the default. A better box count alone isn't a win: rerun
+  the linker with its held-out folds, and repeat it with small setting
+  changes, since 3 names either way is noise. Weights without an
+  NMS-free head (yolov8, yolo11) run with NMS, and `detections_meta.json`
+  says so. `detect_frames.py` has no square input, which RT-DETR needs.
 - **The ball as a player (issue #109)**: the detector sometimes calls the
   ball, or a ball-sized object such as a pitchside camera, a person, and a
   player's track can run onto it. `ball_boxes()` drops a person box before

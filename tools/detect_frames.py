@@ -208,6 +208,14 @@ def class_ids(names):
     return person, ball
 
 
+def nms_free_head(model):
+    """Does this ultralytics model have a one-to-one (NMS-free) head? yolo26 does; yolov8 / yolo11 don't, and
+    ultralytics then falls back to NMS with a warning, so this is for recording what really ran. An exported
+    model (OpenVINO, a path) counts as yes: ours are yolo26."""
+    layers = getattr(getattr(model, "model", None), "model", None)
+    return True if layers is None else getattr(layers[-1], "one2one_cv2", None) is not None
+
+
 def frame_rows(res, frame_idx, fps, frame, person_conf, soft_sigma=0.0, person_class=PERSON_CLASS):
     rows = []
     if res.boxes is None or len(res.boxes) == 0:
@@ -295,6 +303,9 @@ def main():
     if todo:
         model = load_model(args.weights, args.device, input_hw)
         person_cls, ball_cls = class_ids(model.names)
+        if pred_kw == {"nms": False} and not nms_free_head(model):
+            args.nms_free, pred_kw = False, {"iou": args.iou}
+            print(f"  {args.weights} has no NMS-free head: using NMS at IoU {args.iou}")
         conf = min(args.person_conf, args.ball_conf)
         cap = cv2.VideoCapture(str(video))
         if not cap.isOpened():
