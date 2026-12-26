@@ -358,6 +358,22 @@ def coverage(T):
     return out
 
 
+REACH_SLACK_M, REACH_MPS = 2.0, 9.0
+
+
+def _reachable(frame, boxes, sight, fps):
+    """Which boxes (n, 2 in metres) could this player stand at, given his sightings (frames, xy) before and
+    after? 2 m of slack + 9 m/s. Never seen on one side: only the other side counts."""
+    fr, xy = sight
+    ok = np.ones(len(boxes), bool)
+    k = int(np.searchsorted(fr, frame))
+    for i in (k - 1, k):
+        if 0 <= i < len(fr):
+            d = np.hypot(boxes[:, 0] - xy[i, 0], boxes[:, 1] - xy[i, 1])
+            ok &= d <= REACH_SLACK_M + REACH_MPS * abs(int(fr[i]) - int(frame)) / fps
+    return ok
+
+
 def linking_gap(T, step_s=1.0, pitch=(105.0, 68.0), margin_m=2.0):
     """Issue #101: how often an OUTFIELD player (role != GK) is missing while a
     detected box of his team's kit, on the pitch, belongs to nobody. Sampled
@@ -366,7 +382,9 @@ def linking_gap(T, step_s=1.0, pitch=(105.0, 68.0), margin_m=2.0):
     (nor ignored) whose kit is the team's, inside the pitch + margin_m.
     linking_gap = min(missing, free): player-frames better linking could
     still win (an upper bound - some free boxes are duplicates or not
-    players). no_box = missing - linking_gap: the detector found nothing to
+    players). reachable_gap = the part where a missing player could have run
+    to one of those boxes from where he was last and next seen, one box per
+    player: the number the #101 target (under 1%) is about. no_box = missing - linking_gap: the detector found nothing to
     give him."""
     if not T.ident:
         return unavailable("player_map.json has no identities")
@@ -386,7 +404,8 @@ def linking_gap(T, step_s=1.0, pitch=(105.0, 68.0), margin_m=2.0):
     on = ((px >= -margin_m) & (px <= pitch[0] + margin_m) & (py >= -margin_m) & (py <= pitch[1] + margin_m))
     out = {"definition": linking_gap.__doc__.split("\n\n")[0].strip() if linking_gap.__doc__ else "",
            "step_s": step_s, "per_team": {}}
-    tot = {"player_frames": 0, "detected": 0, "linking_gap": 0, "no_box": 0, "free_boxes": 0}
+    tot = {"player_frames": 0, "detected": 0, "linking_gap": 0, "reachable_gap": 0, "no_box": 0,
+           "free_boxes": 0}
     idx = {f: i for i, f in enumerate(frames)}
     for team in TEAMS:
         ids = [t for t, (key, tm) in T.ident.items() if tm == team and roles.get(key, "").upper() != "GK"]
@@ -402,11 +421,33 @@ def linking_gap(T, step_s=1.0, pitch=(105.0, 68.0), margin_m=2.0):
         free = np.bincount([idx[f] for f in fr[m_free]], minlength=len(frames))
         missing = np.clip(expected - named, 0, None)
         gap = np.minimum(missing, free)
+        reach = 0
+        if gap.any():
+            from scipy.optimize import linear_sum_assignment
+            sight = {}
+            for t in ids:
+                m = np.flatnonzero(T.det_mask & T.on_pitch & (tid == t))
+                m = m[np.argsort(fr[m], kind="stable")]
+                sight[t] = (fr[m], np.column_stack([px[m], py[m]]))
+            here = {}
+            for f, t in zip(fr[m_named].tolist(), tid[m_named].tolist()):
+                here.setdefault(f, set()).add(t)
+            boxes = {}
+            for f, x, y in zip(fr[m_free].tolist(), px[m_free], py[m_free]):
+                boxes.setdefault(f, []).append((x, y))
+            for f in frames[gap > 0].tolist():
+                b = np.array(boxes[f], float)
+                ok = [_reachable(f, b, sight[t], T.fps) for t in ids
+                      if t not in here.get(f, ()) and any(p <= f <= q for p, q in T.active.get(t, []))]
+                if ok:
+                    ok = np.array(ok)
+                    r, c = linear_sum_assignment(-ok.astype(float))
+                    reach += int(ok[r, c].sum())
         n = int(expected.sum())
         row = {"player_frames": n, "detected": int(np.minimum(named, expected).sum()), "linking_gap": int(gap.sum()),
-               "no_box": int((missing - gap).sum()), "free_boxes": int(free.sum())}
+               "reachable_gap": reach, "no_box": int((missing - gap).sum()), "free_boxes": int(free.sum())}
         row.update({"detected_share": _share(row["detected"], n), "linking_gap_share": _share(row["linking_gap"], n),
-                    "no_box_share": _share(row["no_box"], n),
+                    "reachable_gap_share": _share(reach, n), "no_box_share": _share(row["no_box"], n),
                     "free_boxes_per_frame": _r(row["free_boxes"] / max(len(frames), 1), 3)})
         out["per_team"][team] = row
         for k in tot:
@@ -415,7 +456,9 @@ def linking_gap(T, step_s=1.0, pitch=(105.0, 68.0), margin_m=2.0):
         return unavailable("no outfield identities (all roles GK?)")
     n = tot["player_frames"]
     out["outfield"] = {**tot, "detected_share": _share(tot["detected"], n),
-                       "linking_gap_share": _share(tot["linking_gap"], n), "no_box_share": _share(tot["no_box"], n),
+                       "linking_gap_share": _share(tot["linking_gap"], n),
+                       "reachable_gap_share": _share(tot["reachable_gap"], n),
+                       "no_box_share": _share(tot["no_box"], n),
                        "free_boxes_per_frame": _r(tot["free_boxes"] / max(len(frames), 1), 3)}
     return out
 
@@ -886,7 +929,7 @@ DIRECTIONS = (
     (r"pose_pck\.(crops|joints|labelled|confident_share)$|pitch_position_error\.(frames|markings|one_px_m)$", 0),
     (r"pitch_position_error\.within_", 1),
     (r"(abs_error|_error|median_error_heights|_m$|unknown|fragile|implausible|unidentified|no_box_iou|wrong_player|unknown_player|"
-     r"linking_gap_share|\.linking_gap$|\.no_box(_share)?$|free_boxes|"
+     r"linking_gap_share|\.linking_gap$|reachable_gap|\.no_box(_share)?$|free_boxes|"
      r"steps_over|accel|speed_p95|speed_p99|unmatched|wall_s|peak_rss|peak_gpu|failed_runs|fallback|"
      r"duel_gaps|gaps\.count|names\.(wrong|unnamed)$|wrong_place|invented_when_hidden)", -1),
     (r"(detected_share|share_by_status\.detected|\.detected$|link_stability|hit_rate|hits|recall|found|team_ok|"
@@ -956,6 +999,7 @@ def summary_lines(res):
         ("coverage: unknown share", g("coverage", "overall", "share_by_status", "unknown")),
         ("outfield: detected share", g("linking_gap", "outfield", "detected_share")),
         ("outfield: linking gap (#101)", g("linking_gap", "outfield", "linking_gap_share")),
+        ("outfield: reachable gap (target < 1%)", g("linking_gap", "outfield", "reachable_gap_share")),
         ("outfield: no box (detector)", g("linking_gap", "outfield", "no_box_share")),
         ("identity: fragile link share", g("identity", "links", "fragile_share")),
         ("identity: implausible hand-offs", g("identity", "links", "implausible")),

@@ -254,6 +254,8 @@ no new model, so it should come before #81–#83.
 | 2026-12-19 | Re-ID (`--w-reid`) opt-in, not default (#82) | best names (48/62 with the path fill) but costs ~1.7 pp detected and needs a GPU embedding stage not yet in track_periods / the app |
 | 2026-12-21 | Consolidation (`--consolidate`) on by default (#101) | linking gap down on both matches, held-out names 45 → 46/62, anchors and hand-offs about the same |
 | 2026-12-22 | Ball-first box filter (`--ball-ratio 0.5`) on by default; no still-object or appearance rule (#109) | Fin's call: drop person boxes that are the ball, and leave bags and cones to the detector retrain (#81). Every box it catches is not a person; benchmarks unchanged |
+| 2026-12-26 | Re-ID in the linker (`--w-reid 3`) stays off by default (#101) | Fin's call: 46 → 50/62 names is about the test's noise, coverage drops a little and every run would need a GPU embedding stage |
+| 2026-12-26 | The #101 target (under 1%) counts only free boxes the missing player could have run to: `reachable_gap` in `benchmark.py` (2 m + 9 m/s from his last and next sighting) | Fin's call. Today's code, tracklets rebuilt: Man City H1 1.04% (0.87% on the 2026-12-22 tracklets), Korea 1.70% on 2026-12-22 |
 
 ## 7. Experiment log
 
