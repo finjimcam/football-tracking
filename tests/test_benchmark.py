@@ -367,3 +367,18 @@ def test_linking_gap_counts_free_same_kit_boxes_against_missing_outfielders():
     assert out["player_frames"] == 4 and out["detected"] == 2
     assert out["linking_gap"] == 1 and out["no_box"] == 1
     assert out["linking_gap_share"] == 0.25 and out["detected_share"] == 0.5
+    # a2 was 1 m away a second before: he could be the free box
+    assert out["reachable_gap"] == 1 and out["reachable_gap_share"] == 0.25
+
+
+@pytest.mark.parametrize("box, want", [((50, 30), 1), ((60, 30), 0), ((41, 58), 0)])
+def test_reachable_gap_needs_a_box_he_could_run_to(box, want):
+    """a2 is seen at (40, 30) at 0 s and (40, 30) at 2 s: at 1 s he can be 11 m away, not 20 or 28."""
+    rows = [(0, 2, 40, 30), (0, 3, 45, 30), (25, 3, 45, 30), (25, 10001, *box), (50, 2, 40, 30), (50, 3, 45, 30)]
+    df = pd.DataFrame(rows, columns=["frame", "track_id", "pitch_x", "pitch_y"]).assign(
+        **{"class": "player", "status": "detected", "kit": "team_a"})
+    pm = {"players": {"a2": {"team": "team_a", "role": "CB", "track_ids": [2]},
+                      "a3": {"team": "team_a", "role": "CM", "track_ids": [3]}}}
+    out = B.linking_gap(B.Tracks(df, pm, (0, 74), fps=25.0))["outfield"]
+    assert out["linking_gap"] == 1 and out["reachable_gap"] == want
+    assert B.direction("linking_gap.outfield.reachable_gap_share") == -1

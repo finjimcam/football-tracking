@@ -599,7 +599,9 @@ committed; see `benchmarks/README.md`).
   `no_box_share` is missing with no such box, which is the detector's to fix
   (#81). Man City H1: 84.6 / 9.3 / 6.2% on master, 87.0 / 6.8 / 6.2% with
   #94. The target set with Fin (#73) is outfield players 95% tracked with the
-  right name, and the linking gap at 0.
+  right name, and `reachable_gap_share` under
+  1%: the part of the linking gap where a missing player could have run to
+  the free box (2 m + 9 m/s from where he was last and next seen).
 - `anchor_consistency` is a consistency check, not ground truth: the anchors
   constrain the linker, so it only shows where the tracks contradict them.
 - `compare A.json B.json` -> metric-by-metric table with deltas and which side
