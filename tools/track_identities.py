@@ -768,12 +768,15 @@ def link_flow(T, fps, a, window, n_paths=10, vmax=None, w_role=None, c_link=None
     return assign, links
 
 
-def shape_costs(T, pins, K, fps, w_shape=1.0, sigma_m=6.0, cap_s=20.0):
+def shape_costs(T, pins, K, fps, w_shape=1.0, sigma_m=6.0, cap_s=20.0, between="either"):
     """(n, K) cost of giving each tracklet to each player, from the team shape
     (issue #46). A player's place in the shape (role_x/role_y: offset from the
-    visible teammates' centroid) is read off the tracklets the analyst named
-    and interpolated in time between them; a tracklet far from a player's
-    place costs more the longer it is. Shifted so each tracklet's best player
+    visible teammates' centroid) is read off the tracklets the analyst named.
+    Between two of them he is expected at the earlier place or the later one,
+    whichever is nearer (between="either", issue #101): players who trade
+    wings do it at some moment, and a straight line in time (between="line")
+    puts both of them in the middle of the pitch until then. A tracklet far
+    from a player's place costs more the longer it is. Shifted so each tracklet's best player
     costs 0 (the cover reward is untouched). Zero for players with no pins."""
     n = len(T)
     role = T[["role_x", "role_y"]].to_numpy(float)
@@ -788,7 +791,13 @@ def shape_costs(T, pins, K, fps, w_shape=1.0, sigma_m=6.0, cap_s=20.0):
         P.sort(key=lambda z: z[0])
         tt = np.array([z[0] for z in P])
         rr = np.array([z[1] for z in P])
-        dd = np.hypot(role[:, 0] - np.interp(mid, tt, rr[:, 0]), role[:, 1] - np.interp(mid, tt, rr[:, 1])) / sigma_m
+        if between == "line":
+            dd = np.hypot(role[:, 0] - np.interp(mid, tt, rr[:, 0]), role[:, 1] - np.interp(mid, tt, rr[:, 1]))
+        else:
+            hi = np.searchsorted(tt, mid)
+            before, after = rr[np.clip(hi - 1, 0, None)], rr[np.clip(hi, None, len(tt) - 1)]
+            dd = np.minimum(np.hypot(*(role - before).T), np.hypot(*(role - after).T))
+        dd = dd / sigma_m
         nc[:, k] = np.where(np.isfinite(dd), w_shape * dur * np.minimum(dd, 3.0) ** 2, 0.0)
     return nc - nc.min(axis=1, keepdims=True)
 
@@ -869,7 +878,8 @@ def link_anchored(T, fps, a, window, pins, K, time_limit=900.0, partners=None, r
         Gs = np.r_[Gs, [(st[v] - en[u]) / fps for u, v in extra]]
         Ds = np.r_[Ds, np.full(len(extra), np.nan)]
     n, E = len(T), len(I)
-    nc = shape_costs(T, pin_ix, K, fps, a.w_shape, a.shape_sigma_m) if a.w_shape > 0 else np.zeros((n, K))
+    nc = shape_costs(T, pin_ix, K, fps, a.w_shape, a.shape_sigma_m,
+                     between=getattr(a, "shape_between", "either")) if a.w_shape > 0 else np.zeros((n, K))
     if reid and getattr(a, "w_reid", 0) > 0:  # issue #82: appearance
         # proto: {tracklet: player index} to build the players' looks from
         # (default the named tracklets; --reid-refine: a first solve's chains)
@@ -1610,6 +1620,9 @@ def main():
                         help="Anchored linking: weight of a tracklet's distance from a named player's place in "
                              "the team shape (per second, capped at 20 s)")
     parser.add_argument("--shape-sigma-m", type=float, default=6.0)
+    parser.add_argument("--shape-between", choices=["either", "line"], default="either",
+                        help="Where a player is expected between two named tracklets: at either one's place "
+                             "(players trade wings at some moment, issue #101) or on a straight line between them")
     parser.add_argument("--anchor-time-limit", type=float, default=900.0, help="Seconds per team for the solver")
     parser.add_argument("--no-gap-status", action="store_true",
                         help="Write detections only (no status column / gap fill rows, see gap_status.py)")

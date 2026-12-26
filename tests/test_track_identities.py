@@ -183,6 +183,27 @@ def test_link_anchored_uses_the_team_shape_between_names():
     assert {assign[t] for t in (0, 1, 2)} == {0} and {assign[t] for t in (3, 4, 5)} == {1}
 
 
+def test_shape_costs_players_who_trade_wings():
+    """#101: named on opposite wings at both ends, 0 on the right then the left, 1 the other way round. In between
+    either wing is free to both of them, and the middle of the pitch fits neither; a straight line says the opposite."""
+    rows = [(0, 100, 20.0), (0, 100, -20.0), (450, 550, 20.0), (450, 550, -20.0), (450, 550, 0.0), (900, 1000, -20.0),
+            (900, 1000, 20.0)]
+    t = pd.DataFrame([(i, s, e, 100, 0.0, y) for i, (s, e, y) in enumerate(rows)],
+                     columns=["tracklet", "start", "end", "n", "role_x", "role_y"])
+    t.loc[len(t)] = (7, 450, 550, 100, 0.0, 20.0)
+    pins = {0: 0, 5: 0, 1: 1, 6: 1}
+    nc = T.shape_costs(t, pins, 2, 25.0)
+    assert (nc[[2, 3]] == 0).all()
+    # outside the named span only the nearest name counts: at the start 0 belongs on the right
+    early = t.assign(start=t["start"].where(t["tracklet"] != 7, 0), end=t["end"].where(t["tracklet"] != 7, 60))
+    assert T.shape_costs(early, pins, 2, 25.0)[7].tolist() == [0.0, 36.0]
+    # a third player who stays central: the central piece is his, unless places slide in a straight line
+    t.loc[len(t)] = (8, 0, 100, 100, 0.0, 1.0)
+    three = {**pins, 8: 2}
+    assert T.shape_costs(t, three, 3, 25.0)[4].argmin() == 2
+    assert T.shape_costs(t, three, 3, 25.0, between="line")[4].argmin() != 2
+
+
 def test_split_conflicts_cuts_a_tracklet_named_as_two_players():
     from identity_anchors import split_conflicts
     p = pd.DataFrame({"frame": np.arange(100), "tracklet": np.zeros(100, int)})
