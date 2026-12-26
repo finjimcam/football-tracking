@@ -743,6 +743,14 @@ Local only (`.gitignore`: footage and anything cut from it):
   Kit-aware duplicate suppression (keep overlapping opposite kits) rescued
   < 0.01 boxes per frame: the hidden player's box reads the front player's
   shirt. Treat the duel case downstream (gap filling), not in the detector.
+- **Players who trade places (issue #101)**: the linker tells teammates apart
+  by their place in the team shape, read off the named clips. Between two
+  clips it expects a player at the earlier place or the later one
+  (`--shape-between either`), because wingers who swap do it at some moment.
+  When they swap and swap back between two named clips, only the path can
+  tell. Naming a clip soon after a swap (Man City: Foden and Sterling traded
+  wings between the opening clip and the middle one) helps more than any
+  setting: weights, sigmas and a second pass were all within noise.
 - **Trying another detector (issue #81)**: `tools/compare_detectors.py run
   --match-id <id> --out <scratch dir> --models yolo26n.pt@1280
   yolo26s.pt@1280 ...` puts each model over the ground-truth clips (a few
