@@ -6,6 +6,9 @@
 // Issue #11: a search box (boolean queries, app/instance_query.py) filters the
 // list and the strip, a codes x labels matrix builds those queries by click,
 // and "Play filtered" plays the matching clips back to back.
+// Issue #12: playlists of instances, with notes (playlists.js), play through the same reel.
+
+import { createPlaylists } from './playlists.js';
 
 const KEYS_HELP = [
   ['Button key', 'tag an instance at the current time'],
@@ -316,7 +319,8 @@ export async function viewCode(view, parts, params, ui) {
     const shown = st.inst.filter((i) => isHit(i) || i.id === st.sel);
     const n = st.inst.length, plural = n === 1 ? '' : 's';
     countLbl.textContent = st.hits ? `${st.hits.size} of ${n} instance${plural}` : `${n} instance${plural}`;
-    playFilteredBtn.disabled = !st.inst.some(isHit) || null;
+    playFilteredBtn.disabled = addAllBtn.disabled = !st.inst.some(isHit);
+    addAllBtn.textContent = st.hits ? '+ Add filtered' : '+ Add all';
     csvLink.href = `/api${base}.csv` + (st.hits && st.applied ? '?q=' + encodeURIComponent(st.applied) : '');
     csvLink.textContent = st.hits ? 'CSV (filtered)' : 'CSV';
     if (!n) {
@@ -335,6 +339,7 @@ export async function viewCode(view, parts, params, ui) {
           h('span', { class: 'mono muted' }, i.clock ? `${i.clock}` : fmt(i.t)),
           h('span', { class: 'mono dim' }, `${(i.end - i.start).toFixed(0)}s`),
           h('span', { class: 'code-row-labels' }, Object.entries(i.labels).map(([g, v]) => h('span', { class: 'tag', title: g }, v)))),
+        btn('+', `Add ${i.code} at ${i.clock || fmt(i.t)} to the playlist`, () => lists.add([i.id])),
         h('button', { type: 'button', class: 'btn small danger', 'aria-label': `Delete ${i.code} at ${i.clock || fmt(i.t)}`, onclick: () => del(i) }, '✕'));
       return row;
     }));
@@ -373,7 +378,7 @@ export async function viewCode(view, parts, params, ui) {
     try {
       upsert(await api(`${base}/${i.id}`, { method: 'PATCH', body: { set_label: { group, label } } }));
       renderList(); renderPad();
-      refreshSearch();
+      refreshSearch(); lists.reload();
     } catch (e) { toast(e.message, true); }
   }
 
@@ -383,7 +388,7 @@ export async function viewCode(view, parts, params, ui) {
     const t = video.currentTime;
     try {
       upsert(await api(`${base}/${i.id}`, { method: 'PATCH', body: { [which]: t } }));
-      renderList(); renderPad(); drawStrip();
+      renderList(); renderPad(); drawStrip(); lists.reload();
     } catch (e) { toast(e.message, true); }
   }
 
@@ -394,7 +399,7 @@ export async function viewCode(view, parts, params, ui) {
       st.lastDeleted = i;
       if (st.sel === i.id) st.sel = null;
       renderList(); renderPad(); drawStrip();
-      refreshSearch();
+      refreshSearch(); lists.reload();
       toast(`Deleted ${i.code} · Ctrl+Z to undo`);
     } catch (e) { toast(e.message, true); }
   }
@@ -404,11 +409,11 @@ export async function viewCode(view, parts, params, ui) {
     if (!i) return;
     st.lastDeleted = null;
     try {
-      let inst = await api(base, { method: 'POST', body: { code: i.code, color: i.color, t: i.t, lead_s: 0, lag_s: 0, labels: i.labels } });
+      let inst = await api(base, { method: 'POST', body: { id: i.id, code: i.code, color: i.color, t: i.t, lead_s: 0, lag_s: 0, labels: i.labels } });
       inst = await api(`${base}/${inst.id}`, { method: 'PATCH', body: { start: i.start, end: i.end } });
       upsert(inst);
       select(inst.id, false);
-      refreshSearch();
+      refreshSearch(); lists.reload();
       toast(`Restored ${i.code}`);
     } catch (e) { toast(e.message, true); }
   }
@@ -421,6 +426,8 @@ export async function viewCode(view, parts, params, ui) {
   const qMsg = h('div', { class: 'code-q-msg', role: 'status' });
   const clearBtn = btn('✕', 'Clear the search', () => setQuery(''));
   const playFilteredBtn = btn('▶ Play filtered', 'Play every matching clip back to back', () => startReel());
+  const addAllBtn = btn('+ Add all', 'Add every instance shown to the playlist', () => lists.add(st.inst.filter(isHit).map((i) => i.id)));
+  const reelNote = h('div', { class: 'code-reel-note', hidden: true, role: 'status' });
   const reelBox = h('div', { class: 'code-reel', hidden: true });
   const matrixBody = h('div', { class: 'code-matrix-wrap' });
   const matrixPanel = h('details', { class: 'panel code-matrix-panel', open: true },
@@ -526,51 +533,98 @@ export async function viewCode(view, parts, params, ui) {
     matrixBody.replaceChildren(h('table', { class: 'code-matrix' }, h('thead', {}, head1, head2), h('tbody', {}, ...rows, totals)));
   }
 
-  // ---------- back-to-back playback of the filtered clips ----------
+  // ---------- back-to-back playback: the filtered clips, or a playlist ----------
+  // st.reel: ids to play in order, k the one playing (cur is its id); list is the playlist's id,
+  // or null for the filtered instances.
+  // A clip is looked up each time, so trims and deletes made while it plays count.
   function startReel() {
     const ids = st.inst.filter(isHit).sort((a, b) => a.start - b.start).map((i) => i.id);
     if (!ids.length) return;
-    st.reel = { ids, k: -1 };
+    st.reel = { ids, k: -1, list: null };
     reelGo(0);
   }
-  function reelCur() { return st.reel && st.inst.find((i) => i.id === st.reel.ids[st.reel.k]); }
-  function reelGo(k) {
+  function startPlaylist(p, k) {
+    if (!p || !p.items.length) return;
+    st.reel = { ids: p.items.map((i) => i.id), k: -1, list: p.id, name: p.name };
+    reelGo(k);
+  }
+  function reelClip(id) {
+    return (st.reel.list ? lists.item(st.reel.list, id) : st.inst.find((i) => i.id === id)) || null;
+  }
+  function reelCur() { return st.reel && reelClip(st.reel.ids[st.reel.k]); }
+  function reelGo(k, dir = 1) {
     if (!st.reel) return;
-    while (k < st.reel.ids.length && !st.inst.some((i) => i.id === st.reel.ids[k])) k++;  // deleted meanwhile
-    if (k < 0 || k >= st.reel.ids.length) { stopReel(true); return; }
+    while (k >= 0 && k < st.reel.ids.length && !reelClip(st.reel.ids[k])) k += dir;  // deleted meanwhile
+    if (k < 0) return;
+    if (k >= st.reel.ids.length) { stopReel(true); return; }
     st.reel.k = k;
+    st.reel.cur = st.reel.ids[k];
     const i = reelCur();
     video.currentTime = i.start;
-    select(i.id, false);
-    video.play().catch((e) => toast(e.message, true));
+    select(st.reel.list ? i.instance : i.id, false);
+    video.play().catch((e) => { if (e.name !== 'AbortError') toast(e.message, true); });
     renderReel();
   }
   function stopReel(done) {
     if (!st.reel) return;
+    const what = st.reel.list ? `Played "${st.reel.name}"` : 'Played every matching clip';
     st.reel = null;
-    if (done) { video.pause(); toast('Played every matching clip'); }
+    if (done) { video.pause(); toast(what); }
     renderReel();
   }
   function reelTick() {
+    if (!st.reel || video.paused || video.seeking) return;
     const i = reelCur();
-    if (!i || video.paused || video.seeking) return;
+    if (!i) { reelGo(st.reel.k + 1); return; }                  // taken out while it played
     const t = video.currentTime;
     if (t < i.start - 1 || t > i.end + 1) stopReel(false);      // seeked somewhere else: stop the reel
     else if (t >= i.end - 0.04) reelGo(st.reel.k + 1);
   }
+  // the playlist or the tags changed: follow the new order; if the clip playing is gone, go on to
+  // the next one, or stop when paused (else it would take over the next time you press play)
+  function syncReel() {
+    if (!st.reel) return;
+    if (st.reel.list) {
+      st.reel.ids = lists.order(st.reel.list);
+      const k = st.reel.ids.indexOf(st.reel.cur);
+      if (k >= 0) st.reel.k = k;
+      else if (video.paused) stopReel(false);
+      else reelGo(st.reel.k);  // the next clip has moved into its place
+    } else if (!reelCur()) {
+      if (video.paused) stopReel(false); else reelGo(st.reel.k + 1);
+    }
+    renderReel();
+  }
+  let reelShown = '';
   function renderReel() {
     const i = reelCur();
     reelBox.hidden = !i;
+    reelNote.hidden = !(i && i.note);
+    reelNote.textContent = (i && i.note) || '';
+    lists.mark();
+    // leave the bar alone when nothing on it changed, so a press on its buttons isn't lost
+    const key = i ? JSON.stringify([st.reel.k, st.reel.ids.length, st.reel.name, i.code, i.clock, i.color]) : '';
+    if (key === reelShown) return;
+    reelShown = key;
     if (!i) { reelBox.replaceChildren(); return; }
     reelBox.replaceChildren(
       h('span', { class: 'chip', style: `background:${i.color}` }),
       h('b', {}, `Clip ${st.reel.k + 1} of ${st.reel.ids.length}`),
-      h('span', { class: 'muted' }, `${i.code}${i.clock ? ' · ' + i.clock : ''}`),
+      h('span', { class: 'muted' }, `${st.reel.list ? st.reel.name + ' · ' : ''}${i.code}${i.clock ? ' · ' + i.clock : ''}`),
       h('div', { class: 'spacer' }),
-      btn('⏮', 'Previous clip', () => reelGo(Math.max(0, st.reel.k - 1))),
+      btn('⏮', 'Previous clip', () => reelGo(Math.max(0, st.reel.k - 1), -1)),
       btn('⏭', 'Next clip', () => reelGo(st.reel.k + 1)),
-      btn('Stop', 'Stop playing the filtered clips', () => { video.pause(); stopReel(false); }));
+      btn('Stop', 'Stop playing back to back', () => { video.pause(); stopReel(false); }));
   }
+
+  // ---------- playlists (issue #12) ----------
+  const lists = createPlaylists({
+    h, api, toast, btn, fmt, matchId,
+    play: startPlaylist,
+    playing: () => (st.reel && st.reel.list ? st.reel.ids[st.reel.k] : null),
+    stopIf: (pid) => { if (st.reel && st.reel.list === pid) { video.pause(); stopReel(false); } },
+    show: syncReel,
+  });
 
   // ---------- overview strip ----------
   function drawStrip() {
@@ -657,12 +711,13 @@ export async function viewCode(view, parts, params, ui) {
       h('section', { class: 'panel code-video-panel' },
         h('div', { class: 'panel-head' }, h('h1', {}, `${match.team_a_name} v ${match.team_b_name}`),
           h('span', { class: 'muted mono', style: 'font-size:12px' }, match.video_name)),
-        h('div', { class: 'panel-body code-player' }, video, seek, transport, strip)),
+        h('div', { class: 'panel-body code-player' }, video, reelNote, reelBox, seek, transport, strip)),
       matrixPanel,
       h('section', { class: 'panel code-list-panel' },
-        h('div', { class: 'panel-head' }, h('h2', {}, 'Instances'), countLbl, h('div', { class: 'spacer' }), playFilteredBtn, csvLink),
-        h('div', { class: 'code-search' }, qIn, clearBtn), qMsg, reelBox,
-        list)),
+        h('div', { class: 'panel-head' }, h('h2', {}, 'Instances'), countLbl, h('div', { class: 'spacer' }), playFilteredBtn, addAllBtn, csvLink),
+        h('div', { class: 'code-search' }, qIn, clearBtn), qMsg,
+        list),
+      lists.panel),
     h('div', { class: 'col-side code-side' },
       h('section', { class: 'panel' },
         h('div', { class: 'panel-head' }, h('h2', {}, 'Code window'), tplSel, h('div', { class: 'spacer' }), editBtn),
@@ -674,7 +729,7 @@ export async function viewCode(view, parts, params, ui) {
   const want = data.template || lsGet(LS_TEMPLATE);
   await loadTemplate(templates.some((t) => t.name === want) ? want : templates[0].name);
   clearBtn.hidden = !st.q;
-  await refreshSearch();
+  await Promise.all([refreshSearch(), lists.reload()]);
   timeLbl.textContent = `${fmt(0)} / ${fmt(match.duration_s)}`;
   drawStrip();
 }

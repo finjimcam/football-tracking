@@ -240,8 +240,17 @@ job history.
   to back in time order (⏮ ⏭ Stop; seeking somewhere else stops it), and
   **CSV (filtered)** downloads only those. The parser and matrix are
   `app/instance_query.py`, served by `GET /api/matches/{id}/instances/search`.
-  Saved playlists come with #12.
-- **Not built yet**: Review (#1), Sorter (#4) and Present (#12). They work on Code's tagged instances, so each will appear inside
+  **Playlists** (issue #12): the panel under the instance list. **+** on an
+  instance adds it to the chosen playlist, and **+ Add filtered** (or *Add
+  all*) adds everything the search shows; the first one asks for a name. Drag
+  the grip or use ↑/↓ to reorder, and type a note under any clip. **Play**
+  runs the playlist back to back in its own order with each clip's note under
+  the video; clicking a clip plays from there. Playlists follow later trims
+  and labels. A clip whose tag is deleted, or replaced by a new event
+  detection, stays playable and says *tag deleted*. They save to
+  `config/<id>_playlists.json` (`app/playlists.py`). Exporting one as a video
+  is #13.
+- **Not built yet**: Review (#1) and Sorter (#4). They work on Code's tagged instances, so each will appear inside
   Code when it's built. They have no placeholder tabs.
 
 ## Two pipelines
