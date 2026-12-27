@@ -164,6 +164,9 @@ def test_api(root):
     assert r.status_code == 201, r.text
     eid = r.json()["id"]
     assert r.json()["tracklet"] == 1  # filled in by the server
+    r2 = c.post(f"/api/matches/{MID}/tracking/edits", json={"edit": {"kind": "not_player", "frame": 215, "tid": 50}})
+    assert r2.status_code == 201 and len(r2.json()["seen"]) == 4  # the marked box: finds him again after a re-run
+    assert c.delete(f"/api/matches/{MID}/tracking/edits/{r2.json()['id']}").status_code == 200
     bad = c.post(f"/api/matches/{MID}/tracking/edits", json={"edit": {"kind": "nope"}})
     assert bad.status_code == 400
     m = c.get(f"/api/matches/{MID}").json()

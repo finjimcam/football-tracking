@@ -31,8 +31,11 @@ Edit kinds (all frames are video frames; ids are tracks.parquet track_ids):
   split       {frame, tid[, tracklet]}  from `frame` to the end of that tracklet
                                         the box isn't `tid` any more (new id)
   delete      {frame, tid[, to]}        drop tid's box on `frame` (..`to`)
-  not_player  {frame, tid[, tracklet]}  that whole tracklet is a referee / fan /
-                                        coach: new id, kit "official"
+  not_player  {frame, tid[, tracklet][, seen]}
+                                        that whole tracklet is a referee / fan /
+                                        coach: new id, kit "official". seen =
+                                        [x1, y1, x2, y2], the box you marked: a
+                                        tracking re-run finds the piece by it
   ok          {problem}                 a flagged problem you checked: no change
   lock        {frame}                   "every name on this frame is right": no change
                                         to the boxes; the server turns it into
@@ -80,6 +83,8 @@ CHAIN_MAX = 10000  # track ids below this are whole-half player chains (track_id
 NEW_ID_BASE = 900000  # ids for split / not-player pieces: NEW_ID_BASE + edit id
 INTERP_S = 5.0
 HOLD_S = 0.5
+SEEN_IOU = 0.5  # rebase: a new box overlapping the marked one this much is the same person
+SEEN_FRAMES = 12  # ...looked for on the marked frame first, then up to this many frames away
 VERSION = 1
 
 
@@ -199,6 +204,14 @@ def clean_edit(e):
         out["tid"] = _int(e, "tid")
     if kind in ("assign", "split", "not_player") and e.get("tracklet") is not None:
         out["tracklet"] = _int(e, "tracklet")
+    if kind == "not_player" and e.get("seen") is not None:
+        try:
+            seen = [round(float(v), 3) for v in e["seen"]]
+        except (TypeError, ValueError):
+            raise EditError("'seen' must be a box") from None
+        if len(seen) != 4 or not np.isfinite(seen).all():
+            raise EditError("'seen' must be a box")
+        out["seen"] = seen
     if kind == "delete" and e.get("to") is not None:
         out["to"] = _int(e, "to")
     if kind == "box":
@@ -487,11 +500,71 @@ def apply_to(tracks, match_id, config_dir="config", fps=25.0, quiet=False):
 NAMING = ("swap", "assign", "lock")
 
 
+def box_at(tracks, frame, tid):
+    """[x1, y1, x2, y2] of player row `tid` on `frame`, or None."""
+    g = tracks[(tracks["frame"] == frame) & (tracks["track_id"] == tid) & (tracks["class"] == "player")]
+    if g.empty:
+        return None
+    b = g[["x1", "y1", "x2", "y2"]].iloc[0].to_numpy(float)
+    return [round(float(v), 3) for v in b] if np.isfinite(b).all() else None
+
+
+def _find_seen(p, frame, seen):
+    """The row of `p` (player rows) that is the box `seen` on `frame`: best
+    overlap on that frame, else on the nearest frame that has one."""
+    near = p[(p["frame"] - frame).abs() <= SEEN_FRAMES]
+    if near.empty:
+        return None
+    b = near[["x1", "y1", "x2", "y2"]].to_numpy(float)
+    w = np.minimum(b[:, 2], seen[2]) - np.maximum(b[:, 0], seen[0])
+    h = np.minimum(b[:, 3], seen[3]) - np.maximum(b[:, 1], seen[1])
+    inter = np.clip(w, 0, None) * np.clip(h, 0, None)
+    union = ((b[:, 2] - b[:, 0]) * (b[:, 3] - b[:, 1])
+             + (seen[2] - seen[0]) * (seen[3] - seen[1]) - inter)
+    iou = np.where(union > 0, inter / np.where(union > 0, union, 1), 0)  # NaN boxes (fill rows): not > 0
+    ok = np.flatnonzero(iou >= SEEN_IOU)
+    if not len(ok):
+        return None
+    off = (near["frame"].to_numpy() - frame)[ok]
+    return near.iloc[ok[np.lexsort((-iou[ok], np.abs(off)))[0]]]
+
+
+def remember_boxes(match_id, config_dir, tracks_path):
+    """Call before a re-run overwrites tracks.parquet: not-player fixes saved
+    without their box (`seen`) get it from the tracks they were made on, so
+    rebase() can find the same person afterwards. Returns how many."""
+    path, tracks_path = edits_path(match_id, config_dir), Path(tracks_path)
+    if not path.exists() or not tracks_path.exists():
+        return 0
+    data = load_edits(path)
+    if not any(e.get("kind") == "not_player" and not e.get("seen") for e in data["edits"]):
+        return 0
+    import pyarrow.parquet as pq
+    cols = ("frame", "track_id", "class", *INTERP_COLS, "tracklet", "kit", "status")
+    names = pq.read_schema(tracks_path).names
+    have = pd.read_parquet(tracks_path, columns=[c for c in cols if c in names])
+    if data.get("base") != fingerprint(have):
+        return 0
+    n = 0
+    for i, e in enumerate(data["edits"]):
+        if e.get("kind") != "not_player" or e.get("seen"):
+            continue
+        # tid is the id shown when it was marked: the fixes before it are applied
+        seen = box_at(apply_edits(have, [x for x in data["edits"][:i] if x.get("kind") != "ok"]), e["frame"], e["tid"])
+        if seen:
+            e["seen"] = seen
+            n += 1
+    if n:
+        save_edits(path, data)
+    return n
+
+
 def rebase(data, tracks, player_map):
     """After track_identities.py re-ran (new ids): retire the naming edits
     (swap / assign / lock - with anchors they are now part of the linking) and
     move the others onto the new ids: box / delete / split by the player they
-    were for, not-player by its tracklet. Edits that can't be moved are retired
+    were for, not-player by the box that was marked (tracklet numbers change
+    between runs; the number is only used for a fix with no box). Edits that can't be moved are retired
     with a reason. Returns (data, report); data["base"] is the new fingerprint.
     `tracks`: the new tracks (frame, track_id, class[, tracklet])."""
     pid = {}
@@ -523,15 +596,28 @@ def rebase(data, tracks, player_map):
                 continue
             keep.append({**e, "tid": new})
         elif k == "not_player":
-            if e.get("tracklet") is None or "tracklet" not in p.columns:
-                retire(e, "no tracklet recorded")
-                continue
-            g = p[(p["tracklet"] == e["tracklet"]) & (p["frame"] >= e["frame"])]
-            if g.empty:
-                retire(e, "tracklet not found after the re-run")
-                continue
-            r = g.iloc[0]
-            keep.append({**e, "tid": int(r["track_id"]), "frame": int(r["frame"])})
+            if e.get("seen"):
+                r = _find_seen(p, e["frame"], e["seen"])
+                if r is None:
+                    retire(e, "box not found after the re-run")
+                    continue
+            else:
+                if e.get("tracklet") is None or "tracklet" not in p.columns:
+                    retire(e, "no tracklet recorded")
+                    continue
+                g = p[(p["tracklet"] == e["tracklet"]) & (p["frame"] == e["frame"])]
+                if g.empty:
+                    retire(e, "tracklet not found after the re-run")
+                    continue
+                r = g.iloc[0]
+            new = {**e, "tid": int(r["track_id"]), "frame": int(r["frame"])}
+            new.pop("tracklet", None)
+            if "tracklet" in p.columns and pd.notna(r["tracklet"]):
+                new["tracklet"] = int(r["tracklet"])
+            box = [round(float(r[k]), 3) for k in ("x1", "y1", "x2", "y2")]
+            if np.isfinite(box).all():
+                new["seen"] = box
+            keep.append(new)
         else:
             keep.append(e)
     rep["kept"] = len([e for e in keep if e.get("kind") != "ok"])

@@ -668,7 +668,10 @@ then Re-link, rebuilds each whole track from it.
   as `<id>_track_edits.before-rerun-<time>.json`): naming edits are retired
   (they're in the tracking now), hand boxes / deletes / splits follow their
   player (stored as team + number + name) to his new id, and not-player edits
-  follow their tracklet.
+  follow the box that was marked (saved with the fix as `seen`; at least 50%
+  overlap on that frame, or the nearest within 12 frames). Until 2026-12-27
+  they followed the tracklet number, which changes between runs: the fix was
+  retired, or could land on someone else.
 - Pins need shirt numbers: fill them into `config/<id>_reference.json`
   lineups. Without a number a player can't be pinned (the tab says so).
 

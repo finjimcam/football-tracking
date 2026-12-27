@@ -635,6 +635,8 @@ class MatchTracking:
                 tl = self.tracklet_at(int(edit.get("tid", -1)), f)
                 if tl is not None:
                     edit["tracklet"] = tl
+            if kind == "not_player" and f is not None:
+                edit["seen"] = te.box_at(self.df, f, int(edit.get("tid", -1)))
             if kind == "box" and f is not None and edit.get("pitch_x") is None:
                 for k in ("x1", "y1", "x2", "y2"):
                     if edit.get(k) is None:

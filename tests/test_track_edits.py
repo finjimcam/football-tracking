@@ -108,6 +108,45 @@ def test_rebase_after_a_rerun():
     assert ids_at(df, 50)[5] == 10.0
 
 
+def test_not_player_follows_its_box_not_the_tracklet_number(tmp_path):
+    """A re-run renumbers tracklets: the fix lands on the same box, never on
+    whoever got the old number, and is retired when the box is gone."""
+    old = make_tracks()
+    tp = tmp_path / "tracks.parquet"
+    old.to_parquet(tp, index=False)
+    # an older fix, saved without its box: remember_boxes() adds it from the old tracks
+    data = te.empty("m")
+    te.add_edit(data, {"kind": "not_player", "frame": 45, "tid": 50, "tracklet": 9}, base=te.fingerprint(old))
+    te.save_edits(te.edits_path("m", tmp_path), data)
+    assert te.remember_boxes("m", tmp_path, tp) == 1
+    assert te.remember_boxes("m", tmp_path, tp) == 0
+    data = te.load_edits(te.edits_path("m", tmp_path))
+    assert data["edits"][0]["seen"] == [140.0, 80.0, 150.0, 100.0]
+    saved = json.dumps(data)
+
+    new = old.copy()
+    new.loc[new["track_id"] == 50, ["track_id", "tracklet"]] = [10031, 31]
+    new.loc[new["track_id"] == 2, "tracklet"] = 9   # player 2 has the old number now
+    got, rep = te.rebase(json.loads(saved), new, {})
+    assert rep == {"kept": 1, "retired": 0, "baked": 0}
+    e = got["edits"][0]
+    assert (e["tid"], e["tracklet"], e["frame"]) == (10031, 31, 45)
+    df = te.apply_edits(new, got["edits"], FPS)
+    assert set(df.loc[df["kit"] == "official", "pitch_y"]) == {10.0} and 2 in ids_at(df, 45)
+
+    # not detected on that very frame: the nearest one is used
+    got, _ = te.rebase(json.loads(saved), new[~((new["track_id"] == 10031) & (new["frame"] < 48))], {})
+    assert (got["edits"][0]["tid"], got["edits"][0]["frame"]) == (10031, 48)
+    # gone altogether: retired, although tracklet 9 exists
+    got, rep = te.rebase(json.loads(saved), new[new["track_id"] != 10031], {})
+    assert got["edits"] == [] and rep["retired"] == 1
+    # tracks on disk aren't the ones the fix was made on: nothing is guessed
+    data["edits"][0].pop("seen")
+    te.save_edits(te.edits_path("m", tmp_path), data)
+    new.to_parquet(tp, index=False)
+    assert te.remember_boxes("m", tmp_path, tp) == 0
+
+
 def test_hand_box_interpolates_to_neighbours():
     box = {"kind": "box", "frame": 50, "tid": 1, "x1": 145, "y1": 80, "x2": 155, "y2": 100,
            "pitch_x": 15.0, "pitch_y": 10.0}
