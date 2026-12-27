@@ -504,6 +504,8 @@ def stage_combine(a, cfg, mdir):
     for t in tracks.loc[tracks["class"] == "player", "track_id"].unique():
         t = int(t)
         team_map[str(t)] = ("team_a" if 1 <= t < 100 else "team_b" if 101 <= t < 1000 else "unknown")
+    from track_identities import remember_edit_boxes
+    remember_edit_boxes(a.match_id, a.config_dir, mdir)
     tracks.to_parquet(mdir / "tracks.parquet", index=False)
     write_json(mdir / "player_map.json", pm)
     write_json(mdir / "team_map.json", team_map)

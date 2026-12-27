@@ -1511,6 +1511,15 @@ def wide_frames(p, ratio):
     return set(med.index[med < ratio * med.median()].astype(int))
 
 
+def remember_edit_boxes(match_id, config_dir, mdir):
+    """Before tracks.parquet is overwritten (track_edits.remember_boxes)."""
+    import track_edits as te
+    try:
+        te.remember_boxes(match_id, config_dir, mdir / "tracks.parquet")
+    except Exception as exc:  # noqa: BLE001 - never lose a finished tracking run over this
+        print(f"WARNING: could not note the boxes of the Tracking tab's fixes: {exc}")
+
+
 def rebase_track_edits(match_id, config_dir, tracks, pm):
     """The Tracking tab's hand fixes were made against the old ids: move them
     onto the new ones (track_edits.rebase). Naming fixes are retired: their
@@ -2100,6 +2109,7 @@ def main():
         print("  gap status: " + ", ".join(f"{k} {v}" for k, v in gaps["kind"].value_counts().items())
               + " gaps; fill rows " + ", ".join(f"{k} {v}" for k, v in tracks["status"].value_counts().items()
                                                  if k != "detected"))
+    remember_edit_boxes(a.match_id, a.config_dir, mdir)
     tracks.to_parquet(mdir / "tracks.parquet", index=False)
 
     # 6. player_map / team_map (names from step 4b)
