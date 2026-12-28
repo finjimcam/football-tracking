@@ -225,6 +225,13 @@ job history.
   from `GET /api/matches/{id}/video` with HTTP Range, so the browser can seek
   without downloading the whole file. It needs a codec the browser plays
   (H.264 MP4 does).
+  **Smooth copy** (issue #20): match files have a keyframe only every 6–9 s,
+  so jumping around is slow. The *Make smooth copy* stage on the match page
+  (`tools/make_proxy.py`) writes `.tmp/<id>/proxy.mp4`: at most 540 px high,
+  a keyframe every second, the same frame times and sound. The Code tab then
+  plays it, with a Smooth / Original switch next to the speed. Tracking,
+  exports and the Edit tab always use the original. Delete `proxy.mp4` to go
+  back; a copy made from a video that has changed since is ignored.
   **Search and Matrix** (issue #11): the search box above the instance list
   takes boolean queries: `code:Shot AND Outcome:Success`,
   `(code:Pass OR code:Cross) NOT Zone:"Defensive third"`,

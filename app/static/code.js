@@ -85,9 +85,12 @@ export async function viewCode(view, parts, params, ui) {
   const isHit = (i) => !st.hits || st.hits.has(i.id);
 
   // ---------- video + transport ----------
+  // the small copy (issue #20, tools/make_proxy.py) when there is one; its version keeps the
+  // browser from mixing it with an older one in its cache
+  const videoUrl = (small) => `/api/matches/${encodeURIComponent(matchId)}/video` + (small ? `?proxy=${match.proxy}` : '');
   const video = h('video', {
     class: 'code-video', preload: 'metadata', playsinline: true,
-    src: `/api/matches/${encodeURIComponent(matchId)}/video`, 'aria-label': 'Match video',
+    src: videoUrl(!!match.proxy), 'aria-label': 'Match video',
   });
   const timeLbl = h('span', { class: 'mono code-time' });
   const seek = h('input', { type: 'range', min: '0', max: String(match.duration_s || 0), step: '0.04', value: '0', class: 'code-seek', 'aria-label': 'Seek' });
@@ -95,28 +98,50 @@ export async function viewCode(view, parts, params, ui) {
   const playBtn = btn('▶', 'Play / pause (Space)', () => togglePlay());
   const speedSel = h('select', { class: 'mini-select', 'aria-label': 'Playback speed', onchange: () => { video.playbackRate = +speedSel.value; } },
     SPEEDS.map((s) => h('option', { value: s, selected: s === 1 || null }, `${s}×`)));
+  const srcSel = match.proxy ? h('select', { class: 'mini-select', 'aria-label': 'Video quality', title: 'Smooth: a small copy that jumps quickly. Original: full quality.', onchange: () => switchSource(srcSel.value === 'smooth') },
+    h('option', { value: 'smooth', selected: true }, 'Smooth'), h('option', { value: 'original' }, 'Original')) : null;
+  // While a switched source loads, the browser reports time 0 and paused. `pending` holds where we
+  // are until it's ready, so everything below asks now() / paused() and moves with goTo() / play().
+  let pending = null;
+  const now = () => (pending ? pending.t : video.currentTime);
+  const paused = () => (pending ? !pending.playing : video.paused);
+  function goTo(t) { if (pending) pending.t = t; else video.currentTime = t; }
+  function play() { if (!pending) return video.play(); pending.playing = true; return Promise.resolve(); }
+  function pause() { if (pending) pending.playing = false; else video.pause(); }
+  function switchSource(small) {
+    pending = { t: now(), playing: !paused() };
+    video.src = videoUrl(small);
+  }
+  video.addEventListener('loadedmetadata', () => {
+    if (!pending) return;
+    const p = pending;
+    pending = null;
+    video.playbackRate = +speedSel.value;
+    video.currentTime = p.t;
+    if (p.playing) video.play().catch((e) => { if (e.name !== 'AbortError') toast(e.message, true); });
+  });
   const transport = h('div', { class: 'lines-tools' },
     btn('−10s', 'Back 10 s', () => jump(-10)), btn('−2s', 'Back 2 s (←)', () => jump(-2)), btn('◂', 'Back 1 frame (,)', () => step(-1)),
     playBtn, btn('▸', 'Forward 1 frame (.)', () => step(1)), btn('+2s', 'Forward 2 s (→)', () => jump(2)), btn('+10s', 'Forward 10 s', () => jump(10)),
-    speedSel, timeLbl);
+    speedSel, srcSel, timeLbl);
   const strip = h('canvas', { class: 'lines-strip code-strip', role: 'img', 'aria-label': 'Tagged instances along the match: click to seek' });
 
-  function jump(d) { video.currentTime = Math.max(0, Math.min((video.duration || match.duration_s || 0), video.currentTime + d)); }
-  function step(n) { video.pause(); jump(n / FPS); }
-  function togglePlay() { if (video.paused) video.play().catch((e) => toast(e.message, true)); else video.pause(); }
+  function jump(d) { goTo(Math.max(0, Math.min((video.duration || match.duration_s || 0), now() + d))); }
+  function step(n) { pause(); jump(n / FPS); }
+  function togglePlay() { if (paused()) play().catch((e) => toast(e.message, true)); else pause(); }
   video.addEventListener('play', () => { playBtn.textContent = '❚❚'; });
   video.addEventListener('pause', () => { playBtn.textContent = '▶'; });
   video.addEventListener('error', () => toast('The browser could not play this video file (needs H.264 MP4).', true));
   let lastStripDraw = 0;
   video.addEventListener('timeupdate', () => {
     reelTick();
-    timeLbl.textContent = `${fmt(video.currentTime)} / ${fmt(video.duration || match.duration_s)}`;
-    if (document.activeElement !== seek) seek.value = String(video.currentTime);
-    const now = performance.now();
-    if (now - lastStripDraw > 250) { lastStripDraw = now; drawStrip(); }
+    timeLbl.textContent = `${fmt(now())} / ${fmt(video.duration || match.duration_s)}`;
+    if (document.activeElement !== seek) seek.value = String(now());
+    const ms = performance.now();
+    if (ms - lastStripDraw > 250) { lastStripDraw = ms; drawStrip(); }
   });
   video.addEventListener('loadedmetadata', () => { seek.max = String(video.duration); drawStrip(); });
-  seek.addEventListener('input', () => { video.currentTime = +seek.value; });
+  seek.addEventListener('input', () => { goTo(+seek.value); });
 
   // ---------- template ----------
   const tplSel = h('select', { class: 'mini-select', 'aria-label': 'Code window template', onchange: () => loadTemplate(tplSel.value) });
@@ -309,7 +334,7 @@ export async function viewCode(view, parts, params, ui) {
   function select(id, seekTo) {
     st.sel = id;
     const i = selected();
-    if (i && seekTo) video.currentTime = i.start;
+    if (i && seekTo) goTo(i.start);
     renderList();
     renderPad();
     drawStrip();
@@ -354,7 +379,7 @@ export async function viewCode(view, parts, params, ui) {
   }
 
   async function tag(b) {
-    const t = video.currentTime;
+    const t = now();
     try {
       const inst = await api(base, {
         method: 'POST',
@@ -385,7 +410,7 @@ export async function viewCode(view, parts, params, ui) {
   async function trim(which) {
     const i = selected();
     if (!i) return;
-    const t = video.currentTime;
+    const t = now();
     try {
       upsert(await api(`${base}/${i.id}`, { method: 'PATCH', body: { [which]: t } }));
       renderList(); renderPad(); drawStrip(); lists.reload();
@@ -560,23 +585,23 @@ export async function viewCode(view, parts, params, ui) {
     st.reel.k = k;
     st.reel.cur = st.reel.ids[k];
     const i = reelCur();
-    video.currentTime = i.start;
+    goTo(i.start);
     select(st.reel.list ? i.instance : i.id, false);
-    video.play().catch((e) => { if (e.name !== 'AbortError') toast(e.message, true); });
+    play().catch((e) => { if (e.name !== 'AbortError') toast(e.message, true); });
     renderReel();
   }
   function stopReel(done) {
     if (!st.reel) return;
     const what = st.reel.list ? `Played "${st.reel.name}"` : 'Played every matching clip';
     st.reel = null;
-    if (done) { video.pause(); toast(what); }
+    if (done) { pause(); toast(what); }
     renderReel();
   }
   function reelTick() {
-    if (!st.reel || video.paused || video.seeking) return;
+    if (!st.reel || pending || paused() || video.seeking) return;
     const i = reelCur();
     if (!i) { reelGo(st.reel.k + 1); return; }                  // taken out while it played
-    const t = video.currentTime;
+    const t = now();
     if (t < i.start - 1 || t > i.end + 1) stopReel(false);      // seeked somewhere else: stop the reel
     else if (t >= i.end - 0.04) reelGo(st.reel.k + 1);
   }
@@ -588,10 +613,10 @@ export async function viewCode(view, parts, params, ui) {
       st.reel.ids = lists.order(st.reel.list);
       const k = st.reel.ids.indexOf(st.reel.cur);
       if (k >= 0) st.reel.k = k;
-      else if (video.paused) stopReel(false);
+      else if (paused()) stopReel(false);
       else reelGo(st.reel.k);  // the next clip has moved into its place
     } else if (!reelCur()) {
-      if (video.paused) stopReel(false); else reelGo(st.reel.k + 1);
+      if (paused()) stopReel(false); else reelGo(st.reel.k + 1);
     }
     renderReel();
   }
@@ -614,7 +639,7 @@ export async function viewCode(view, parts, params, ui) {
       h('div', { class: 'spacer' }),
       btn('⏮', 'Previous clip', () => reelGo(Math.max(0, st.reel.k - 1), -1)),
       btn('⏭', 'Next clip', () => reelGo(st.reel.k + 1)),
-      btn('Stop', 'Stop playing back to back', () => { video.pause(); stopReel(false); }));
+      btn('Stop', 'Stop playing back to back', () => { pause(); stopReel(false); }));
   }
 
   // ---------- playlists (issue #12) ----------
@@ -622,7 +647,7 @@ export async function viewCode(view, parts, params, ui) {
     h, api, toast, btn, fmt, matchId,
     play: startPlaylist,
     playing: () => (st.reel && st.reel.list ? st.reel.ids[st.reel.k] : null),
-    stopIf: (pid) => { if (st.reel && st.reel.list === pid) { video.pause(); stopReel(false); } },
+    stopIf: (pid) => { if (st.reel && st.reel.list === pid) { pause(); stopReel(false); } },
     show: syncReel,
   });
 
@@ -651,12 +676,12 @@ export async function viewCode(view, parts, params, ui) {
     const sel = selected();
     if (sel) { ctx.strokeStyle = '#FFD84D'; ctx.lineWidth = 1.5; ctx.strokeRect(x(sel.start) - 1, 1, Math.max(4, x(sel.end) - x(sel.start)) + 2, cssH - 2); }
     ctx.fillStyle = '#FFFFFF';
-    ctx.fillRect(x(video.currentTime) - 1, 0, 2, cssH);
+    ctx.fillRect(x(now()) - 1, 0, 2, cssH);
   }
   strip.addEventListener('click', (e) => {
     const r = strip.getBoundingClientRect();
     const D = video.duration || match.duration_s || 0;
-    video.currentTime = Math.max(0, Math.min(D, ((e.clientX - r.left) / r.width) * D));
+    goTo(Math.max(0, Math.min(D, ((e.clientX - r.left) / r.width) * D)));
     drawStrip();
   });
 
@@ -696,6 +721,7 @@ export async function viewCode(view, parts, params, ui) {
   onLeave(() => {
     document.removeEventListener('keydown', onKey);
     window.removeEventListener('resize', onResize);
+    pending = null;
     video.pause();
     video.removeAttribute('src');
     video.load();
