@@ -146,7 +146,11 @@ export async function viewCode(view, parts, params, ui) {
   // ---------- template ----------
   const tplSel = h('select', { class: 'mini-select', 'aria-label': 'Code window template', onchange: () => loadTemplate(tplSel.value) });
   function fillTplSel(selected) {
-    tplSel.replaceChildren(...templates.map((t) => h('option', { value: t.name, selected: t.name === selected || null }, t.name)));
+    const opt = (t) => h('option', { value: t.name, selected: t.name === selected || null }, t.name);
+    const [first, ...rest] = templates;  // Default leads the list
+    const group = (label, ts) => ts.length ? [h('optgroup', { label }, ts.map(opt))] : [];
+    tplSel.replaceChildren(opt(first), ...group('Saved', rest.filter((t) => t.saved)),
+      ...group('Ready-made', rest.filter((t) => !t.saved)));
   }
   async function loadTemplate(name) {
     try { st.tpl = await api('/code/templates/' + encodeURIComponent(name)); } catch (e) { toast(e.message, true); return; }
@@ -155,6 +159,24 @@ export async function viewCode(view, parts, params, ui) {
     st.editing = false;
     renderPad();
     refreshSearch();  // matrix columns follow the template
+  }
+
+  // Issue #24: a layout as a file, to share it or move it to another machine
+  const fileIn = h('input', { type: 'file', accept: '.json,application/json', hidden: true, onchange: () => loadFile() });
+  async function loadFile() {
+    const f = fileIn.files[0];
+    fileIn.value = '';  // so picking the same file again still counts as a change
+    if (!f) return;
+    try {
+      if (f.size > 500000) throw new Error('That file is too big to be a layout');
+      let body;
+      try { body = JSON.parse(await f.text()); } catch { body = null; }
+      if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Error(`${f.name} is not a layout file`);
+      const saved = await api('/code/templates', { method: 'POST', body });
+      templates = await api('/code/templates');
+      await loadTemplate(saved.name);
+      toast(`Loaded layout "${saved.name}"`);
+    } catch (e) { toast(e.message, true); }
   }
 
   // ---------- code window ----------
@@ -211,7 +233,10 @@ export async function viewCode(view, parts, params, ui) {
         btn('End here ]', 'Clip ends at the current time', () => trim('end')),
         btn('Delete', 'Delete this instance (Delete)', () => del(inst), 'danger'))
       : h('div', { class: 'muted' }, 'Tag something, or pick an instance below, to label it.');
-    padBody.replaceChildren(grid, h('div', { class: 'code-labels-head' }, h('span', { class: 'section-label' }, 'Labels for'), selInfo), ...groups);
+    padBody.replaceChildren(grid, h('div', { class: 'code-labels-head' }, h('span', { class: 'section-label' }, 'Labels for'), selInfo), ...groups,
+      h('div', { class: 'code-file' }, h('span', { class: 'section-label' }, 'Layout file'),
+        h('a', { class: 'btn small', href: `/api/code/templates/${encodeURIComponent(st.tpl.name)}/file`, download: '', title: 'Download this layout to share it' }, 'Download'),
+        btn('Load…', 'Load a layout from a file', () => fileIn.click())));
   }
 
   // ---------- layout editor ----------
@@ -298,15 +323,17 @@ export async function viewCode(view, parts, params, ui) {
       } catch (e) { err.textContent = e.message; }
     }
     async function remove() {
-      if (!confirm(`Delete the saved template "${st.tpl.name}"? Instances already tagged are kept.`)) return;
+      const name = st.tpl.name;
+      if (!confirm(ready ? `Undo your changes to "${name}" and go back to the ready-made layout? Instances already tagged are kept.`
+        : `Delete the saved template "${name}"? Instances already tagged are kept.`)) return;
       try {
-        await api('/code/templates/' + encodeURIComponent(st.tpl.name), { method: 'DELETE' });
+        await api('/code/templates/' + encodeURIComponent(name), { method: 'DELETE' });
         templates = await api('/code/templates');
-        await loadTemplate(templates[0].name);
-        toast('Template deleted');
+        await loadTemplate(ready ? name : templates[0].name);
+        toast(ready ? `"${name}" is back to the ready-made layout` : 'Template deleted');
       } catch (e) { err.textContent = e.message; }
     }
-    const saved = templates.find((x) => x.name === st.tpl.name)?.saved;
+    const { saved, built_in: ready } = templates.find((x) => x.name === st.tpl.name) || {};
     return h('div', { class: 'code-editor' },
       h('label', { class: 'field' }, 'Template name', nameIn),
       h('div', { class: 'section-label' }, 'Buttons ', h('span', { class: 'dim' }, '· colour, label, hotkey, seconds before, seconds after')),
@@ -320,7 +347,7 @@ export async function viewCode(view, parts, params, ui) {
         btn('Save', 'Save this template', () => save(false), 'primary'),
         btn('Save as new…', 'Save as a new template', () => save(true)),
         btn('Cancel', 'Close without saving', () => { st.editing = false; renderPad(); }),
-        saved ? btn('Delete template', 'Delete this saved template', () => remove(), 'danger') : null),
+        saved ? btn(ready ? 'Back to ready-made' : 'Delete template', ready ? 'Undo your changes to this ready-made layout' : 'Delete this saved template', () => remove(), 'danger') : null),
       h('p', { class: 'muted', style: 'margin:0;font-size:12px' },
         'Hotkeys are single characters; Space, arrows, comma, full stop, [ ] and Delete belong to the player. ',
         'Changing a layout never changes instances you already tagged.'));
@@ -746,7 +773,7 @@ export async function viewCode(view, parts, params, ui) {
       lists.panel),
     h('div', { class: 'col-side code-side' },
       h('section', { class: 'panel' },
-        h('div', { class: 'panel-head' }, h('h2', {}, 'Code window'), tplSel, h('div', { class: 'spacer' }), editBtn),
+        h('div', { class: 'panel-head' }, h('h2', {}, 'Code window'), tplSel, h('div', { class: 'spacer' }), editBtn, fileIn),
         padBody),
       help)));
 

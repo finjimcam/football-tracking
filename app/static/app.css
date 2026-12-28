@@ -470,6 +470,7 @@ button.job-row { font: inherit; cursor: pointer; }
 .mx-cell .dim { color: var(--dim); }
 .mx-cell.zero { color: var(--line-2); }
 .mx-cell.miss, .code-matrix tr.miss .mx-code { opacity: .35; }
+.code-file { display: flex; align-items: center; gap: 8px; }
 .code-editor { display: flex; flex-direction: column; gap: 10px; }
 .code-editor input[type=text], .code-editor input[type=number] {
   height: 32px; background: var(--bg); border: 1px solid var(--line-2); border-radius: 6px; padding: 0 8px; color: var(--text); min-width: 0;

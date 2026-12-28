@@ -20,6 +20,9 @@ A match's instances live in config/<id>_instances.json. They are hand-made
 work, so they sit in config/ with the other hand-checked inputs, not in .tmp.
 Each instance keeps its code's name and colour, so editing or switching the
 template later never changes what was already tagged.
+
+More ready-made layouts (set pieces, training, other sports) are in
+app/layouts.py; a layout can also be downloaded and loaded as a file.
 """
 import csv
 import io
@@ -30,6 +33,8 @@ import threading
 import time
 import uuid
 from pathlib import Path
+
+from .layouts import READY_MADE
 
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 _.-]{0,59}$")
 COLOR_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
@@ -67,6 +72,9 @@ DEFAULT_TEMPLATE = {
 }
 
 
+BUILT_IN = {t["name"]: t for t in [DEFAULT_TEMPLATE] + READY_MADE}
+
+
 class CodingError(ValueError):
     """Bad template or instance edit (shown to the user as a 400)."""
 
@@ -94,7 +102,7 @@ def _read_json(path):
 def _num(v, what):
     try:
         x = float(v)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         raise CodingError(f"{what} must be a number") from None
     if not 0 <= x <= MAX_LEAD_LAG_S:
         raise CodingError(f"{what} must be between 0 and {MAX_LEAD_LAG_S} s")
@@ -115,16 +123,26 @@ def _key(v, used, owner):
     return k
 
 
+def _objects(data, field, most):
+    """data[field] as a list of objects (a loaded file can hold anything)."""
+    items = data.get(field) or []
+    if not isinstance(items, list) or not all(isinstance(x, dict) for x in items):
+        raise CodingError(f"{field} must be a list of objects")
+    if len(items) > most:
+        raise CodingError(f"At most {most} {field.replace('_', ' ')}")
+    return items
+
+
 def validate_template(data):
-    """Clean a template from the browser; raises CodingError on anything off."""
+    """Clean a template from the browser or a file; raises CodingError on anything off."""
     if not isinstance(data, dict):
         raise CodingError("Template must be an object")
     name = str(data.get("name") or "").strip()
     if not NAME_RE.match(name):
         raise CodingError("Template name: letters, digits, space, _ . - (up to 60)")
     buttons, ids, used = [], set(), {}
-    for b in data.get("buttons") or []:
-        label = str((b or {}).get("label") or "").strip()[:40]
+    for b in _objects(data, "buttons", 60):
+        label = str(b.get("label") or "").strip()[:40]
         if not label:
             raise CodingError("Every button needs a label")
         bid = _slug(b.get("id") or label)
@@ -132,18 +150,16 @@ def validate_template(data):
             bid += "_2"
         ids.add(bid)
         color = b.get("color") or "#4C8DF6"
-        if not COLOR_RE.match(color):
+        if not isinstance(color, str) or not COLOR_RE.match(color):
             raise CodingError(f"{label}: colour must look like #RRGGBB")
         buttons.append({"id": bid, "label": label, "key": _key(b.get("key"), used, label),
                         "color": color.upper(), "lead_s": _num(b.get("lead_s", 5), f"{label} lead"),
                         "lag_s": _num(b.get("lag_s", 5), f"{label} lag")})
     if not buttons:
         raise CodingError("A template needs at least one button")
-    if len(buttons) > 60:
-        raise CodingError("At most 60 buttons")
     groups, gids = [], set()
-    for g in data.get("label_groups") or []:
-        gname = str((g or {}).get("name") or "").strip()[:30]
+    for g in _objects(data, "label_groups", 30):
+        gname = str(g.get("name") or "").strip()[:30]
         if not gname:
             raise CodingError("Every label group needs a name")
         gid = _slug(g.get("id") or gname)
@@ -158,8 +174,13 @@ def validate_template(data):
             out["source"] = src
         else:
             labels, seen = [], set()
-            for lab in g.get("labels") or []:
+            listed = g.get("labels") or []
+            if not isinstance(listed, list) or len(listed) > 200:
+                raise CodingError(f"{gname}: labels must be a list of up to 200")
+            for lab in listed:
                 lab = {"label": lab} if isinstance(lab, str) else (lab or {})
+                if not isinstance(lab, dict):
+                    raise CodingError(f"{gname}: a label must be text")
                 text = str(lab.get("label") or "").strip()[:40]
                 if not text or text in seen:
                     continue
@@ -169,7 +190,12 @@ def validate_template(data):
                 raise CodingError(f"{gname}: add at least one label (or pick a source)")
             out["labels"] = labels
         groups.append(out)
-    return {"name": name, "buttons": buttons, "label_groups": groups}
+    out = {"name": name, "buttons": buttons, "label_groups": groups}
+    try:
+        json.dumps(out, ensure_ascii=False).encode("utf-8")
+    except UnicodeEncodeError:  # half of a character pair, from a damaged file
+        raise CodingError("Some text in the layout can't be saved; retype its labels") from None
+    return out
 
 
 class CodeStore:
@@ -188,23 +214,28 @@ class CodeStore:
         return self.tdir / f"{_slug(name)}.json"
 
     def list_templates(self):
-        out = {}
+        """Default first, then the saved ones, then the other ready-made ones.
+        A saved layout hides the ready-made one that shares its file name."""
+        out, taken = {}, set()
         if self.tdir.is_dir():
             for p in sorted(self.tdir.glob("*.json")):
                 d = _read_json(p)
                 if isinstance(d, dict) and d.get("name"):
-                    out[d["name"]] = {"name": d["name"], "buttons": len(d.get("buttons") or []), "saved": True}
-        if DEFAULT_TEMPLATE["name"] not in out:
-            out[DEFAULT_TEMPLATE["name"]] = {"name": DEFAULT_TEMPLATE["name"],
-                                             "buttons": len(DEFAULT_TEMPLATE["buttons"]), "saved": False}
-        return sorted(out.values(), key=lambda t: (t["name"] != DEFAULT_TEMPLATE["name"], t["name"].lower()))
+                    out[d["name"]] = {"name": d["name"], "buttons": len(d.get("buttons") or []),
+                                      "saved": True, "built_in": d["name"] in BUILT_IN}
+                    taken.add(p.stem)
+        ready = [{"name": n, "buttons": len(t["buttons"]), "saved": False, "built_in": True}
+                 for n, t in BUILT_IN.items() if _slug(n) not in taken]
+        first = _slug(DEFAULT_TEMPLATE["name"])
+        return sorted(list(out.values()) + ready,
+                      key=lambda t: (_slug(t["name"]) != first, not t["saved"], t["name"].lower() if t["saved"] else ""))
 
     def get_template(self, name):
         d = _read_json(self._tpath(name))
         if isinstance(d, dict) and d.get("buttons"):
             return d
-        if name == DEFAULT_TEMPLATE["name"]:
-            return json.loads(json.dumps(DEFAULT_TEMPLATE))
+        if name in BUILT_IN:
+            return json.loads(json.dumps(BUILT_IN[name]))
         raise KeyError(name)
 
     def save_template(self, data):
@@ -212,6 +243,24 @@ class CodeStore:
         with self._lock:
             _write_json_atomic(self._tpath(t["name"]), t)
         return t
+
+    def import_template(self, data):
+        """Save a layout loaded from a file. It never replaces one that is
+        already there: a taken name gets a number ("Pressing 2")."""
+        t = validate_template(data)
+        with self._lock:
+            ready, name, n = {_slug(b) for b in BUILT_IN}, t["name"], 1
+            while _slug(t["name"]) in ready or self._tpath(t["name"]).exists():
+                n += 1
+                # cut well below _slug's 40 characters, or the number would be cut off
+                t["name"] = f"{name[:34].rstrip()} {n}"
+            _write_json_atomic(self._tpath(t["name"]), t)
+        return t
+
+    def template_file(self, name):
+        """(file name, JSON text) to download, ready for import_template."""
+        t = self.get_template(name)
+        return f"{_slug(t['name'])}.layout.json", json.dumps(t, indent=2, ensure_ascii=False) + "\n"
 
     def delete_template(self, name):
         p = self._tpath(name)

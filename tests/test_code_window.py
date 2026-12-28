@@ -10,7 +10,9 @@ sys.path.insert(0, str(ROOT))
 
 from test_lines import FPS, MID, N, build_synthetic  # noqa: E402
 
-from app.coding import DEFAULT_TEMPLATE, CodingError, validate_template  # noqa: E402
+from app.coding import BUILT_IN, DEFAULT_TEMPLATE, CodingError, validate_template  # noqa: E402
+
+READY = ["Set pieces", "Training session", "Rugby union", "Basketball"]
 
 
 @pytest.fixture
@@ -52,7 +54,7 @@ def test_template_validation_rejects(bad, msg):
 
 def test_templates_save_list_load_delete(client, root):
     names = [t["name"] for t in client.get("/api/code/templates").json()]
-    assert names == ["Default"]
+    assert names == ["Default"] + READY
     tpl = {"name": "Pressing", "buttons": [{"label": "High press", "key": "p", "color": "#ffd84d", "lead_s": 2, "lag_s": 8}],
            "label_groups": [{"name": "Team", "source": "teams"},
                             {"name": "Outcome", "labels": ["Won", {"label": "Lost", "key": "2"}]}]}
@@ -62,7 +64,7 @@ def test_templates_save_list_load_delete(client, root):
     assert saved["buttons"][0] == {"id": "high_press", "label": "High press", "key": "p", "color": "#FFD84D",
                                    "lead_s": 2.0, "lag_s": 8.0}
     assert (root / "config" / "code_windows" / "pressing.json").exists()
-    assert [t["name"] for t in client.get("/api/code/templates").json()] == ["Default", "Pressing"]
+    assert [t["name"] for t in client.get("/api/code/templates").json()] == ["Default", "Pressing"] + READY
     assert client.get("/api/code/templates/Pressing").json()["label_groups"][1]["labels"][1]["key"] == "2"
     assert client.put("/api/code/templates/Other", json=tpl).status_code == 400  # name mismatch
     bad = dict(tpl, buttons=[])
@@ -70,6 +72,64 @@ def test_templates_save_list_load_delete(client, root):
     assert client.delete("/api/code/templates/Pressing").status_code == 204
     assert client.get("/api/code/templates/Pressing").status_code == 404
     assert client.delete("/api/code/templates/Default").status_code == 404  # built in, nothing saved
+
+
+@pytest.mark.parametrize("name", list(BUILT_IN))
+def test_ready_made_layouts_are_already_clean(name):
+    # validating changes nothing: no hotkey clash, no cut label, no bad colour or time
+    assert validate_template(BUILT_IN[name]) == BUILT_IN[name]
+
+
+def test_ready_made_layout_edit_and_back(client):
+    url = "/api/code/templates/Set pieces"
+    t = client.get(url).json()
+    t["buttons"] = t["buttons"][:2]
+    assert client.put(url, json=t).status_code == 200
+    row = next(x for x in client.get("/api/code/templates").json() if x["name"] == "Set pieces")
+    assert row == {"name": "Set pieces", "buttons": 2, "saved": True, "built_in": True}
+    assert client.delete(url).status_code == 204
+    assert client.get(url).json() == BUILT_IN["Set pieces"]
+    # a saved name that lands in the same file hides the ready-made one, not shows it twice
+    client.put("/api/code/templates/set-pieces", json=dict(t, name="set-pieces"))
+    names = [x["name"] for x in client.get("/api/code/templates").json()]
+    assert "set-pieces" in names and "Set pieces" not in names
+    for n in ("Attack", "default"):  # "default" stands in for Default, so it still leads the list
+        client.put(f"/api/code/templates/{n}", json=dict(t, name=n))
+    assert client.get("/api/code/templates").json()[0]["name"] == "default"
+
+
+def test_layout_file_round_trip_never_overwrites(client, root):
+    tpl = {"name": "Pressing", "buttons": [{"label": "High press", "key": "p"}]}
+    first = client.put("/api/code/templates/Pressing", json=tpl).json()
+    r = client.get("/api/code/templates/Pressing/file")
+    assert r.status_code == 200 and 'filename="pressing.layout.json"' in r.headers["content-disposition"]
+    assert client.get("/api/code/templates/Nope/file").status_code == 404
+    for want in ("Pressing 2", "Pressing 3"):
+        got = client.post("/api/code/templates", json=r.json())
+        assert got.status_code == 201 and got.json() == dict(first, name=want)
+    assert client.get("/api/code/templates/Pressing").json() == first
+    assert client.post("/api/code/templates", json=BUILT_IN["Basketball"]).json()["name"] == "Basketball 2"
+    # names that only differ past the file name's 40 characters
+    long = dict(tpl, name="L" * 59)
+    names = [client.post("/api/code/templates", json=long).json()["name"] for _ in range(3)]
+    assert len(set(names)) == 3
+    assert all(client.get(f"/api/code/templates/{n}").json()["name"] == n for n in names)
+
+
+@pytest.mark.parametrize("bad", [
+    {}, {"name": "x"}, {"name": "x", "buttons": "abc"}, {"name": "x", "buttons": ["Pass"]},
+    {"name": "x", "buttons": [{"label": "A", "color": 5}]},
+    {"name": "x", "buttons": [{"label": "A"}], "label_groups": {"a": 1}},
+    {"name": "x", "buttons": [{"label": "A"}], "label_groups": [{"name": "G", "labels": 3}]},
+    {"name": "x", "buttons": [{"label": "A"}], "label_groups": [{"name": "G", "labels": [3]}]},
+    {"name": "x", "buttons": [{"label": "A"}], "label_groups": [{"name": "G", "source": ["teams"]}]},
+    {"name": "x", "buttons": [{"label": "\ud800"}]},
+    {"name": "x", "buttons": [{"label": "A", "lead_s": 10 ** 400}]},
+])
+def test_loading_a_wrong_file_is_a_400(client, root, bad):
+    r = client.post("/api/code/templates", content=json.dumps(bad), headers={"Content-Type": "application/json"})
+    assert r.status_code == 400
+    assert not (root / "config" / "code_windows").exists()
 
 
 def test_tag_label_trim_delete_and_csv(client, root):
