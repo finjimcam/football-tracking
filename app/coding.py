@@ -256,7 +256,10 @@ class CodeStore:
         d["updated"] = time.time()
         _write_json_atomic(self._ipath(match_id), d)
 
-    def add(self, match_id, duration_s, code, color, t, lead_s, lag_s, labels=None, template=None):
+    def add(self, match_id, duration_s, code, color, t, lead_s, lag_s, labels=None, template=None, iid=None):
+        """iid: put a deleted instance back under its old id, so playlists find it again."""
+        if iid is not None and not re.fullmatch(r"[0-9a-f]{10}", iid):
+            raise CodingError("Bad instance id")
         code = str(code or "").strip()[:40]
         if not code:
             raise CodingError("Instance needs a code")
@@ -267,11 +270,13 @@ class CodeStore:
             raise CodingError("Time is outside the video")
         lead, lag = _num(lead_s, "Lead"), _num(lag_s, "Lag")
         end_max = duration_s if duration_s else t + lag
-        inst = {"id": uuid.uuid4().hex[:10], "code": code, "color": (color or "#4C8DF6").upper(),
+        inst = {"id": iid or uuid.uuid4().hex[:10], "code": code, "color": (color or "#4C8DF6").upper(),
                 "t": round(t, 3), "start": round(max(0.0, t - lead), 3), "end": round(min(end_max, t + lag), 3),
                 "labels": _clean_labels(labels), "created": time.time()}
         with self._lock:
             d = self._load(match_id)
+            if any(i["id"] == inst["id"] for i in d["instances"]):
+                raise CodingError("That instance is already there")
             if template:
                 d["template"] = str(template)[:60]
             d["instances"].append(inst)

@@ -52,6 +52,10 @@
     GET|POST /api/matches/{match_id}/instances     tagged instances (+ /instances.csv?q=)
     GET  /api/matches/{match_id}/instances/search?q=&template=   boolean query + code matrix (issue #11)
     PATCH|DELETE /api/matches/{match_id}/instances/{id}
+    GET|POST /api/matches/{match_id}/playlists     ordered lists of instances with notes (issue #12)
+    PATCH|DELETE /api/matches/{match_id}/playlists/{pid}     rename / reorder
+    POST /api/matches/{match_id}/playlists/{pid}/items       add instances
+    PATCH|DELETE /api/matches/{match_id}/playlists/{pid}/items/{item}     note / remove
 
 Everything else under / is the single-page app in app/static/.
 """
@@ -70,6 +74,7 @@ from app.jobs import JobRunner
 from app.clips import Clips, ClipsError
 from app.lines import FrameSource, LinesCache, LinesError
 from app.players import PlayersCache, PlayersError
+from app.playlists import PlaylistStore
 from app import library as libapi
 from app.tracking import TrackingCache, TrackingError
 from app.truth import Truth, TruthError
@@ -166,6 +171,7 @@ class CalibRun(BaseModel):
     force: bool = False
     only_identities: bool = False  # "Update guesses": just re-track, so the other clips' guesses use the names so far
 class InstanceNew(BaseModel):
+    id: str | None = None  # undo a delete: the id it had
     code: str
     color: str | None = None
     t: float
@@ -180,6 +186,24 @@ class InstanceEdit(BaseModel):
     set_label: dict | None = None
     start: float | None = None
     end: float | None = None
+
+
+class PlaylistNew(BaseModel):
+    name: str
+    instances: list[str] = Field(default_factory=list)
+
+
+class PlaylistEdit(BaseModel):
+    name: str | None = None
+    order: list[str] | None = None
+
+
+class PlaylistAdd(BaseModel):
+    instances: list[str]
+
+
+class PlaylistNote(BaseModel):
+    note: str = ""
 
 
 class JobRequest(BaseModel):
@@ -575,6 +599,7 @@ def create_app(root, runner=None, busy_check=None, warm=False):
 
     # ---------- code window (issue #3) ----------
     codes = CodeStore(root)
+    lists = PlaylistStore(root)
 
     def _code_call(fn, *a, **kw):
         try:
@@ -670,7 +695,7 @@ def create_app(root, runner=None, busy_check=None, warm=False):
     def instance_add(match_id: str, req: InstanceNew):
         m = _match_or_404(match_id)
         inst = _code_call(codes.add, match_id, m["duration_s"], req.code, req.color, req.t, req.lead_s, req.lag_s,
-                          req.labels, req.template)
+                          req.labels, req.template, req.id)
         inst["clock"] = _clock(m)(inst["t"])
         return inst
 
@@ -678,6 +703,7 @@ def create_app(root, runner=None, busy_check=None, warm=False):
     def instance_edit(match_id: str, iid: str, req: InstanceEdit):
         m = _match_or_404(match_id)
         inst = _code_call(codes.update, match_id, iid, m["duration_s"], req.labels, req.set_label, req.start, req.end)
+        lists.refresh_copy(match_id, inst)
         inst["clock"] = _clock(m)(inst["t"])
         return inst
 
@@ -685,6 +711,49 @@ def create_app(root, runner=None, busy_check=None, warm=False):
     def instance_delete(match_id: str, iid: str):
         _match_or_404(match_id)
         _code_call(codes.delete, match_id, iid)
+
+    # ---------- playlists (issue #12) ----------
+    def _tagged(match_id):
+        return codes.instances(match_id)["instances"]
+
+    @app.get("/api/matches/{match_id}/playlists")
+    def playlists(match_id: str):
+        clock = _clock(_match_or_404(match_id))
+        rows = _code_call(lists.view, match_id, _tagged(match_id))
+        for p in rows:
+            for it in p["items"]:
+                it["clock"] = clock(it["t"])
+        return rows
+
+    @app.post("/api/matches/{match_id}/playlists", status_code=201)
+    def playlist_new(match_id: str, req: PlaylistNew):
+        _match_or_404(match_id)
+        return _code_call(lists.create, match_id, req.name, req.instances, _tagged(match_id))
+
+    @app.patch("/api/matches/{match_id}/playlists/{pid}", status_code=204)
+    def playlist_edit(match_id: str, pid: str, req: PlaylistEdit):
+        _match_or_404(match_id)
+        _code_call(lists.update, match_id, pid, req.name, req.order)
+
+    @app.delete("/api/matches/{match_id}/playlists/{pid}", status_code=204)
+    def playlist_delete(match_id: str, pid: str):
+        _match_or_404(match_id)
+        _code_call(lists.delete, match_id, pid)
+
+    @app.post("/api/matches/{match_id}/playlists/{pid}/items")
+    def playlist_add(match_id: str, pid: str, req: PlaylistAdd):
+        _match_or_404(match_id)
+        return _code_call(lists.add, match_id, pid, req.instances, _tagged(match_id))
+
+    @app.patch("/api/matches/{match_id}/playlists/{pid}/items/{item_id}", status_code=204)
+    def playlist_note(match_id: str, pid: str, item_id: str, req: PlaylistNote):
+        _match_or_404(match_id)
+        _code_call(lists.set_note, match_id, pid, item_id, req.note)
+
+    @app.delete("/api/matches/{match_id}/playlists/{pid}/items/{item_id}", status_code=204)
+    def playlist_remove(match_id: str, pid: str, item_id: str):
+        _match_or_404(match_id)
+        _code_call(lists.remove, match_id, pid, item_id)
 
     @app.get("/api/jobs")
     def list_jobs(match_id: str | None = None):
