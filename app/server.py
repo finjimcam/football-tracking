@@ -47,7 +47,7 @@
     POST /api/matches/{match_id}/tracking/autofix       Auto-fix: referee look-alikes off, gaps bridged, tracks named by elimination
     DELETE /api/matches/{match_id}/tracking/autofix     undo the auto-fix
     GET  /api/system                      disk space + whether heavy jobs are held
-    GET  /api/matches/{match_id}/video    the source video (HTTP Range, for the Code tab)
+    GET  /api/matches/{match_id}/video    the source video (HTTP Range, for the Code tab); ?proxy=<version> its small copy (issue #20)
     GET|PUT|DELETE /api/code/templates[/{name}]   code-window button layouts (issue #3)
     GET|POST /api/matches/{match_id}/instances     tagged instances (+ /instances.csv?q=)
     GET  /api/matches/{match_id}/instances/search?q=&template=   boolean query + code matrix (issue #11)
@@ -616,9 +616,12 @@ def create_app(root, runner=None, busy_check=None, warm=False):
         return lambda t: clock_label(round(t * fps), cfg, fps)
 
     @app.get("/api/matches/{match_id}/video")
-    def match_video(match_id: str):
+    def match_video(match_id: str, proxy: str = ""):
         m = _match_or_404(match_id)
         path = Path(m["video"] or "")
+        if proxy:
+            # an older version: 404, not the bytes of a newer file to a page that has read the old index
+            path = (matches.proxy_path(root, match_id, m["video"]) if proxy == str(m["proxy"]) else None) or Path("")
         if not m["video"] or not path.is_file():
             raise HTTPException(404, "Video file not found")
         return FileResponse(path, media_type="video/mp4" if path.suffix.lower() in (".mp4", ".m4v") else None,

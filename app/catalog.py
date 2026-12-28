@@ -234,6 +234,11 @@ STAGES = (
           "outputs/reports/<match_id>_report.pdf", pipelines=BOTH, produces=("report",), needs=("meta",),
           params=(Param("team_a_name", "text", "Team A name"),
                   Param("team_b_name", "text", "Team B name"))),
+    Stage("proxy", "Make smooth copy", "make_proxy.py", 13,
+          "A small copy of the video for the Code tab that jumps to any moment quickly (issue #20). "
+          "About 0.5 GB per match; tracking and exports keep using the original.",
+          cpu_heavy=True, pipelines=BOTH, produces=("proxy",), needs=("meta",),
+          params=(Param("height", "int", "Height (px)", "default 540", default=540),)),
 )
 
 BY_ID = {s.id: s for s in STAGES}

@@ -32,6 +32,7 @@ def artifact_paths(root, match_id, team="team_a"):
         "roster": cfg / f"{match_id}_roster.json",
         "player_map": tmp / "player_map.json",
         "ball_track": tmp / "ball_track.parquet",
+        "proxy": tmp / "proxy.mp4",
         "poses": tmp / "poses.parquet",
         "possession": tmp / "possession.json",
         "events": tmp / "events.json",
@@ -129,6 +130,19 @@ def _stage_status(stage, artifacts):
     return {"state": "ready"}
 
 
+def proxy_path(root, match_id, video):
+    """The small copy tools/make_proxy.py made of this video, or None if there isn't one
+    or the video has changed since."""
+    path = artifact_paths(root, match_id)["proxy"]
+    made_from = (_read_json(path.with_suffix(".json")) or {}).get("source")
+    try:
+        st = Path(video or "").stat()
+    except OSError:
+        return None
+    same = made_from == {"name": Path(video).name, "size": st.st_size, "mtime": int(st.st_mtime)}
+    return path if same and path.is_file() else None
+
+
 def match_summary(root, match_id):
     paths = artifact_paths(root, match_id)
     meta = _read_json(paths["meta"])
@@ -139,11 +153,16 @@ def match_summary(root, match_id):
     cfg = _read_json(paths["match_config"]) or meta.get("config") or {}
     pipeline = match_pipeline(arts)
     stages = stages_for(pipeline)
+    status = {s.id: _stage_status(s, arts) for s in stages}
+    proxy = proxy_path(root, match_id, meta.get("video"))
+    if not proxy and status["proxy"]["state"] == "done":
+        status["proxy"] = {"state": "stale"}  # made from a video that has changed since
     return {
         "match_id": match_id,
         "pipeline": pipeline,
         "video": meta.get("video"),
         "video_name": Path(meta.get("video") or "").name,
+        "proxy": int(proxy.stat().st_mtime) if proxy else None,  # its version: the browser caches by URL
         "team_a_name": cfg.get("team_a_name") or "Team A",
         "team_b_name": cfg.get("team_b_name") or "Team B",
         "kickoff": cfg.get("kickoff"),
@@ -155,7 +174,7 @@ def match_summary(root, match_id):
         "ingested_at": arts["meta"]["mtime"],
         "artifacts": arts,
         "stage_order": [s.id for s in stages],
-        "stages": {s.id: _stage_status(s, arts) for s in stages},
+        "stages": status,
     }
 
 
