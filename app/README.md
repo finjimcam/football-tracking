@@ -219,6 +219,12 @@ job history.
   start when you click it. **Edit layout** changes buttons (colour, label,
   hotkey, seconds before/after, order) and label groups. Layouts save as
   templates in `config/code_windows/<name>.json`, and *Default* is built in.
+  Four more are ready-made (issue #24, `app/layouts.py`): *Set pieces*,
+  *Training session*, *Rugby union* and *Basketball*. Save an edited one under
+  the same name and yours is used instead; **Back to ready-made** in the
+  editor undoes that. **Layout file** under the buttons downloads the layout
+  as a small JSON file, and **Load…** adds one from a file. Loading never
+  replaces a layout you have: a taken name gets a number (*Pressing 2*).
   Instances save as you go to `config/<id>_instances.json`. Each one keeps
   its code name and colour, so later layout edits never change past tags.
   **CSV** downloads them, one column per label group. The video is served

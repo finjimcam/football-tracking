@@ -49,6 +49,7 @@
     GET  /api/system                      disk space + whether heavy jobs are held
     GET  /api/matches/{match_id}/video    the source video (HTTP Range, for the Code tab); ?proxy=<version> its small copy (issue #20)
     GET|PUT|DELETE /api/code/templates[/{name}]   code-window button layouts (issue #3)
+    GET  /api/code/templates/{name}/file   one layout as a file; POST /api/code/templates loads one (issue #24)
     GET|POST /api/matches/{match_id}/instances     tagged instances (+ /instances.csv?q=)
     GET  /api/matches/{match_id}/instances/search?q=&template=   boolean query + code matrix (issue #11)
     PATCH|DELETE /api/matches/{match_id}/instances/{id}
@@ -634,6 +635,16 @@ def create_app(root, runner=None, busy_check=None, warm=False):
     @app.get("/api/code/templates/{name}")
     def code_template(name: str):
         return _code_call(codes.get_template, name)
+
+    @app.get("/api/code/templates/{name}/file")
+    def code_template_file(name: str):
+        filename, text = _code_call(codes.template_file, name)
+        return Response(text, media_type="application/json",
+                        headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+
+    @app.post("/api/code/templates", status_code=201)
+    def code_template_import(body: dict):
+        return _code_call(codes.import_template, body)
 
     @app.put("/api/code/templates/{name}")
     def code_template_save(name: str, body: dict):
