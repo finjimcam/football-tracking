@@ -1,0 +1,16 @@
+{
+  "private": true,
+  "team_a_name": "",
+  "team_b_name": "",
+  "teams": {
+    "team_a": {"name": "", "short": "", "kit": "", "formation": ""},
+    "team_b": {"name": "", "short": "", "kit": "", "formation": ""}
+  },
+  "kickoff": "",
+  "competition": "",
+  "pitch_length": 100.0,
+  "pitch_width": 64.0,
+  "camera": "",
+  "permission": {"club": false, "parents": false, "confirmed_by": "", "date": ""},
+  "colors": {"team_a": "#1F77B4", "team_b": "#D62728"}
+}
