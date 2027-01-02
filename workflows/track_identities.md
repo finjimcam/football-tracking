@@ -210,6 +210,11 @@ python tools/cut_phase_clips.py --match-id <id> --team team_a --shape-selection 
   On pphub, batch 8 at 1280 needs 5.9 GB of VRAM, which leaves Kodi nothing.
   Use batch 4, and stop training if Jellyfin/Kodi starts playing (it resumes
   from `last.pt`).
+  **Use them with a ball confidence of at least 0.20 (2027-01-02, #7).** At
+  the default 0.05 they take white boots for the ball, which hands that
+  team possession. With the cut, more of the ball picks are right than with
+  yolo26n on both matches (numbers in docs/roadmap.md). Not on the live
+  matches: saved line picks can shift, so Fin decides.
 - **Manual anchors** (issue #16): `track_identities.py` applies
   `config/<id>_identity_anchors.json` (made in the Lines tab's Identify
   mode) after gap-filling. An anchor is a frame plus a detection box plus a
